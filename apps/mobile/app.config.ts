@@ -524,4 +524,36 @@ const config: ExpoConfig = {
   },
 };
 
+// A separately signed Android app cannot consume the official app's EAS updates.
+const personalBuild = repoEnv.T3_PERSONAL_ANDROID_VERSION_CODE;
+if (personalBuild !== undefined) {
+  const versionCode = Number(personalBuild);
+  if (!Number.isInteger(versionCode) || versionCode < 1 || versionCode > 2_100_000_000) {
+    throw new Error("T3_PERSONAL_ANDROID_VERSION_CODE must be a positive Android version code.");
+  }
+  config.name = "T3 Personal";
+  config.slug = "t3-personal";
+  config.scheme = "t3personal";
+  config.platforms = ["android"];
+  config.plugins = [...(config.plugins ?? []), "./plugins/withPersonalAndroidSigning.cjs"];
+  delete config.owner;
+  config.android = {
+    ...config.android,
+    package: "dev.rjwadley.t3code",
+    permissions: ["android.permission.REQUEST_INSTALL_PACKAGES"],
+    versionCode,
+    intentFilters: [],
+  };
+  config.updates = { enabled: false, checkAutomatically: "NEVER" };
+  config.extra = {
+    ...config.extra,
+    // Expo Observe requires an ID during startup even with dispatch disabled.
+    // This local identifier is independent of the official EAS project.
+    eas: {
+      projectId: "9bdecbff-3444-4b6d-8974-e98603fff390",
+      observe: { endpointUrl: "https://observe.invalid" },
+    },
+  };
+}
+
 export default config;
