@@ -1,7 +1,7 @@
 name: Personal release
 on:
   push:
-    branches: [personal/releases]
+    branches: [main]
   workflow_dispatch:
     inputs:
       publish:
@@ -32,7 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: personal/releases
+          ref: main
           fetch-depth: 0
           persist-credentials: false
           sparse-checkout: |
@@ -163,7 +163,7 @@ jobs:
           set -euo pipefail
           cd dist
           sha256sum --check SHA256SUMS
-          test "$(gh api "repos/$GH_REPO/branches/personal%2Freleases" --jq .commit.sha)" = "$REF"
+          test "$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" = "$REF"
           previous=$(gh api "repos/$GH_REPO/releases" --jq '[.[] | select(.draft == false and .prerelease == false) | .tag_name] | .[0] // ""')
           if [[ -n "$previous" ]]; then
             [[ "$previous" =~ ^v0[.]2[.]([0-9]+)$ ]]

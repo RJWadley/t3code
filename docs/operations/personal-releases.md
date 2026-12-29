@@ -1,12 +1,12 @@
 # Personal T3 releases
 
-The source branch is `personal/releases` on `RJWadley/t3code`. Keep personal features as separate commits above upstream main. Pushes build a candidate without publishing. The workflow checks out the branch and replays the patches on the latest published upstream nightly in a disposable runner. If the local base is newer, the runner keeps it. A conflict stops the build. Resolve conflicts on the source branch and push again.
+The source branch is `main` on `RJWadley/t3code`. Keep personal features as separate commits above upstream main. Pushes build a candidate without publishing. The workflow checks out the branch and replays the patches on the latest published upstream nightly in a disposable runner. If the local base is newer, the runner keeps it. A conflict stops the build. Resolve conflicts on the source branch and push again.
 
 The build jobs apply the same binary patch to the recorded fork revision and check the Git tree hash. The public release tag identifies that fork revision. To reproduce the rebased source, check out the tag, apply its `rebase.patch` with `git apply --index --allow-empty` and compare `git write-tree` with the Tree entry in `source.txt`.
 
 ## Enable releases
 
-GitHub must see the personal workflows on the default branch to offer manual dispatch and scheduled releases. Keep the two workflow files in sync there. A push to the personal branch alone only tests and builds. Leave the existing upstream publishing workflows alone and do not push a version tag manually.
+GitHub reads the workflows and source from the same branch. Never push a version tag manually.
 
 Use **Actions → Personal release → Run workflow**. Leave Publish off for a dry run. After verifying artifacts, select Publish to create a stable GitHub Release. Version numbers use `0.2.<workflow run number>`. To enable daily checks for new nightlies, set repository variable `PERSONAL_AUTO_RELEASE=true`. Remove it to pause. A failed build leaves the current release available. Start a fresh run after a failed upload.
 
