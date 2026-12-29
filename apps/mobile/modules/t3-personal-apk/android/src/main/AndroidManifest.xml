@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!--
+    REQUEST_INSTALL_PACKAGES is deliberately not declared here: this module is autolinked into every
+    variant, and only the personal build may ask to install packages. app.config.ts adds it for that build.
+  -->
+  <application>
+    <receiver
+      android:name="expo.modules.t3personalapk.PersonalApkInstallReceiver"
+      android:exported="false" />
+  </application>
+</manifest>

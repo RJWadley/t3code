@@ -7,6 +7,7 @@ import {
   providersEnvironmentsInScope,
 } from "@t3tools/client-runtime/providers-matrix";
 
+import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { environmentSession } from "../../state/session";
@@ -19,6 +20,15 @@ const providersEnvironmentsAtom = createProvidersEnvironmentsAtom({
 });
 
 export const acpAgentSearchAtom = createAcpAgentSearchAtom(serverEnvironment.searchAcpRegistry);
+
+/** Every enabled environment as the providers page would show it, whatever the Settings filter says. */
+export function readProviderEnvironments() {
+  const ids = matrixEnvironmentIds(
+    appAtomRegistry.get(environmentPresentations.presentationsAtom),
+    null,
+  );
+  return appAtomRegistry.get(providersEnvironmentsAtom(JSON.stringify(ids)));
+}
 
 /** The environments and project the Settings filter counts, and their provider accounts. */
 export function useProviderAccounts() {

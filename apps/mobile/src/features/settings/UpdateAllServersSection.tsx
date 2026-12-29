@@ -61,6 +61,10 @@ const machinesAtom = Atom.make((get) =>
 const updatesKeyAtom = Atom.map(machinesAtom, serverUpdatesKey);
 const readMachines = () => appAtomRegistry.get(machinesAtom);
 
+/** The saved environments that are connected now, so a run can tell when restarted ones are back. */
+export const connectedEnvironmentIds = (): ReadonlyArray<string> =>
+  readMachines().flatMap(({ environmentId, connected }) => (connected ? [environmentId] : []));
+
 const findUpdate = (version: string) =>
   findEnvironmentUpdate(version, AbortSignal.timeout(RELEASE_LOOKUP_TIMEOUT_MS));
 
@@ -83,26 +87,15 @@ export const refreshServerUpdates = () => {
   );
 };
 
-/** Says that servers are behind, and updates them all after asking once. Otherwise nothing. */
-export function UpdateAllServersSection() {
+/** Looks for server updates and installs them after asking once. Resolves null when declined. */
+export function useUpdateAllServers(): () => Promise<UpdateServersResult | null> {
   const gt = useGT();
   const m = useMessages();
-  const showReason = useReasonAlert();
   const updateServer = useAtomCommand(serverEnvironment.updateServer, { reportFailure: false });
-  const updating = useAtomValue(serverUpdatingAtom);
-  const { plan } = AsyncResult.getOrElse(useAtomValue(serverUpdatesAtom), () => NO_UPDATES);
-  const [running, setRunning] = useState(false);
-  const runningRef = useRef(false);
-  const [result, setResult] = useState<UpdateServersResult | null>(null);
-
   const errorText = (error: unknown) =>
     errorDisplayMessage(error, m) ?? gt`The action could not be completed. Try again.`;
-  const run = async () => {
-    if (runningRef.current) return;
-    runningRef.current = true;
-    setRunning(true);
-    setResult(null);
-    const next = await updateServers(
+  return () =>
+    updateServers(
       readMachines(),
       {
         findUpdate,
@@ -143,6 +136,26 @@ export function UpdateAllServersSection() {
       },
       m,
     );
+}
+
+/** Says that servers are behind, and updates them all after asking once. Otherwise nothing. */
+export function UpdateAllServersSection() {
+  const gt = useGT();
+  const m = useMessages();
+  const showReason = useReasonAlert();
+  const updateAllServers = useUpdateAllServers();
+  const updating = useAtomValue(serverUpdatingAtom);
+  const { plan } = AsyncResult.getOrElse(useAtomValue(serverUpdatesAtom), () => NO_UPDATES);
+  const [running, setRunning] = useState(false);
+  const runningRef = useRef(false);
+  const [result, setResult] = useState<UpdateServersResult | null>(null);
+
+  const run = async () => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    setRunning(true);
+    setResult(null);
+    const next = await updateAllServers();
     runningRef.current = false;
     setRunning(false);
     setResult(next);
