@@ -1,8 +1,12 @@
 const { withAppBuildGradle } = require("expo/config-plugins");
 
 // The personal APK and every subsequent update need the same key. Never fall back to Expo's debug key.
+// The one exception is T3_PERSONAL_UNSIGNED=1 (the CI build, which never holds the key): it keeps
+// the template's temporary debug signature, and the caller must re-sign the APK offline with
+// `apksigner sign` before it is installed or published.
 module.exports = (config) =>
   withAppBuildGradle(config, (mod) => {
+    if (process.env.T3_PERSONAL_UNSIGNED === "1") return mod;
     const gradle = mod.modResults.contents;
     const signing = /^( +)signingConfigs \{/m;
     const release =

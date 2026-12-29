@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the tested build to GitHub Releases
+        description: Stage a full release for the local signer
         type: boolean
         default: false
   schedule:
@@ -21,6 +21,7 @@ concurrency:
 jobs:
   verify:
     if: >-
+      github.ref == 'refs/heads/main' &&
       github.repository == 'RJWadley/t3code' &&
       (github.event_name != 'schedule' || vars.PERSONAL_AUTO_RELEASE == 'true')
     runs-on: ubuntu-latest
@@ -47,6 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           ref=$(git rev-parse HEAD)
+          test "$ref" = "$GITHUB_SHA"
           upstream=https://github.com/pingdotgg/t3code.git
           tag=$(gh api repos/pingdotgg/t3code/releases --jq '[.[] | select(.prerelease and (.draft | not)) | .tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+-nightly\\.[0-9]{8}\\.[0-9]+$"))][0]')
           [[ "$tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+-nightly[.][0-9]{8}[.][0-9]+$ ]]
@@ -98,6 +100,14 @@ jobs:
       desktop: ${{ needs.verify.outputs.desktop == 'true' }}
     secrets: inherit
 
+  android:
+    needs: verify
+    if: needs.verify.outputs.ref != '' && needs.verify.outputs.desktop == 'true'
+    uses: ./.github/workflows/personal-android.yml
+    with:
+      ref: ${{ needs.verify.outputs.ref }}
+      version: ${{ needs.verify.outputs.version }}
+
   assemble:
     needs: [verify, build]
     runs-on: ubuntu-latest
@@ -131,8 +141,13 @@ jobs:
           fi
           cp ../source/{source.txt,rebase.patch} .
           shopt -s nullglob
-          sha256sum t3-*.tar.gz t3-*.zip > SHA256SUMS
-          sha256sum --check SHA256SUMS
+          sha256sum -- * > ../checksums.txt
+          sha256sum --check ../checksums.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: personal-checksums
+          path: checksums.txt
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: personal-release
@@ -140,8 +155,8 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  publish:
-    needs: [verify, assemble]
+  draft:
+    needs: [verify, assemble, android]
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
     permissions:
@@ -152,7 +167,7 @@ jobs:
         with:
           name: personal-release
           path: dist
-      - name: Publish the verified release
+      - name: Stage a draft for local signing
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -162,19 +177,13 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum --check SHA256SUMS
+          test "$DESKTOP" = true
           test "$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" = "$REF"
           previous=$(gh api "repos/$GH_REPO/releases" --jq '[.[] | select(.draft == false and .prerelease == false) | .tag_name] | .[0] // ""')
           if [[ -n "$previous" ]]; then
             [[ "$previous" =~ ^v0[.]2[.]([0-9]+)$ ]]
             (( BASH_REMATCH[1] < GITHUB_RUN_NUMBER ))
-            if [[ "$DESKTOP" == false ]]; then
-              gh api "repos/$GH_REPO/releases/tags/$previous" --jq '.assets[].name' > ../previous-assets
-              if grep -Fxq latest-mac.yml ../previous-assets; then
-                echo "::error::Refusing to replace the desktop feed with a server-only release"
-                exit 1
-              fi
-            fi
           fi
-          gh release create "v$VERSION" --draft --target "$REF" --title "Personal T3 $VERSION" --notes-file source.txt ./*
-          gh release edit "v$VERSION" --draft=false --latest
+          printf '\nBuild %s/actions/runs/%s\n' "$GITHUB_SERVER_URL/$GH_REPO" "$GITHUB_RUN_ID" > ../build.txt
+          cat source.txt ../build.txt > ../notes.txt
+          gh release create "v$VERSION" --draft --target "$REF" --title "Personal T3 $VERSION" --notes-file ../notes.txt ./*

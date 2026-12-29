@@ -1,0 +1,164 @@
+name: Personal Android
+
+# Reusable build of the personal arm64 Android APK. It builds one commit (`ref`) as a stable
+# `version`, from exactly the tested tree in the caller's `personal-source` artifact, like
+# personal-build.yml. It never publishes and never sees a signing key or any secret.
+#
+#   personal-android-unsigned   t3-personal.apk
+#
+# The APK carries the Expo template's temporary debug signature (T3_PERSONAL_UNSIGNED=1, see
+# apps/mobile/plugins/withPersonalAndroidSigning.cjs). Re-sign it offline with
+# `apksigner sign` using the personal key before installing or publishing it; apksigner
+# replaces the existing signatures. versionCode is 1000 + the last component of `version`.
+#
+# The caller must upload the `personal-source` artifact in the same run, and `ref` must
+# contain .github/actions/personal-source.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Full 40-character commit SHA to build.
+        required: true
+        type: string
+      version:
+        description: Stable semver (X.Y.Z) stamped into the app. The last component sets versionCode.
+        required: true
+        type: string
+    outputs:
+      version_code:
+        description: Android versionCode of the built APK.
+        value: ${{ jobs.android.outputs.version_code }}
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android arm64 APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      version_code: ${{ steps.version.outputs.version_code }}
+    env:
+      APP_VARIANT: production
+      MOBILE_VERSION_POLICY: appVersion
+      EXPO_NO_GIT_STATUS: "1"
+      EXPO_NO_TELEMETRY: "1"
+      EXPO_OFFLINE: "1"
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - id: version
+        name: Validate inputs
+        shell: bash
+        env:
+          REF: ${{ inputs.ref }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::ref must be a full 40-character lowercase commit SHA."
+            exit 1
+          fi
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must be a stable X.Y.Z version (no prerelease or build suffix)."
+            exit 1
+          fi
+          version_code=$((1000 + 10#${VERSION##*.}))
+          if (( version_code > 2100000000 )); then
+            echo "::error::versionCode $version_code is out of range."
+            exit 1
+          fi
+          echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
+
+      # This repository is public, so Git needs no credentials. checkout's
+      # credential cleanup runs submodule foreach even with submodules disabled,
+      # which fails on the orphaned gitlinks in the vendored .repos tree.
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_REF: ${{ inputs.ref }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "$CHECKOUT_REF"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c checkout.workers=0 checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$CHECKOUT_REF"
+
+      # Replays the tested rebase and fails unless the resulting tree matches the one the caller tested.
+      - uses: ./.github/actions/personal-source
+
+      - name: Setup Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile...
+
+      - name: Build release APK
+        id: build
+        shell: bash
+        working-directory: apps/mobile
+        env:
+          VERSION: ${{ inputs.version }}
+          T3_PERSONAL_ANDROID_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          T3_PERSONAL_UNSIGNED: "1"
+          T3CODE_MOBILE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          # Public stock T3 Connect identifiers only, as the local personal build uses.
+          cp ../../.env.example ../../.env
+          ./node_modules/.bin/expo prebuild --clean --platform android --no-install
+          cd android
+          grep -F "versionCode $T3_PERSONAL_ANDROID_VERSION_CODE" app/build.gradle
+          grep -F "versionName \"$VERSION\"" app/build.gradle
+          grep -F REQUEST_INSTALL_PACKAGES app/src/main/AndroidManifest.xml
+          # The signing plugin must have stood down: a personal signing config here needs a key.
+          if grep -F 'signingConfigs.personal' app/build.gradle; then
+            echo "::error::The personal signing config was applied; this build must not need a key."
+            exit 1
+          fi
+          ./gradlew --no-daemon --max-workers=4 -PreactNativeArchitectures=arm64-v8a \
+            :app:assembleRelease -x lintVitalAnalyzeRelease -x lintVitalRelease
+          echo "apk=$PWD/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Verify and stage APK
+        shell: bash
+        env:
+          APK: ${{ steps.build.outputs.apk }}
+          VERSION: ${{ inputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          test -s "$APK"
+          aapt="$(ls -d "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)"
+          badging="$("$aapt" dump badging "$APK")"
+          head -n1 <<<"$badging"
+          grep -F "package: name='dev.rjwadley.t3code' versionCode='$VERSION_CODE' versionName='$VERSION'" <<<"$badging"
+          grep -F "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'" <<<"$badging"
+          grep -Fx "native-code: 'arm64-v8a'" <<<"$badging"
+          mkdir -p "$RUNNER_TEMP/personal-android"
+          cp "$APK" "$RUNNER_TEMP/personal-android/t3-personal.apk"
+          {
+            echo "Built \`t3-personal.apk\` $VERSION (versionCode $VERSION_CODE) from \`$REF\`."
+            echo "It carries a temporary debug signature: re-sign it offline with the personal key."
+            echo "SHA-256: \`$(sha256sum "$APK" | cut -d' ' -f1)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Already compressed; deflating again saves nothing.
+      - name: Upload APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: personal-android-unsigned
+          path: ${{ runner.temp }}/personal-android/t3-personal.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
