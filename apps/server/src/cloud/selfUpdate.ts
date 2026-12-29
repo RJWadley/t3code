@@ -2,6 +2,7 @@ import { DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE } from "@t3tools/contracts/deskt
 import type { ServerSelfUpdateCapability } from "@t3tools/contracts/environment";
 import {
   ServerSelfUpdateError,
+  type ServerLatestRelease,
   type ServerSelfUpdateInput,
   type ServerSelfUpdateProgressEvent,
   type ServerSelfUpdateProgressStage,
@@ -29,7 +30,6 @@ import {
   cliReleaseChannelOf,
   crossesReleaseTrack,
 } from "@t3tools/shared/cliRelease";
-
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { resolveMirrorVersion, resolveNewestVersion } from "../cli/update.ts";
@@ -50,6 +50,7 @@ import {
 } from "./pinnedRuntime.ts";
 import { readAlwaysOn } from "./alwaysOn.ts";
 import { bootServiceProgramOf, bootServiceUnitPath } from "./bootService.ts";
+import { resolveReleaseFeed } from "./releaseFeed.ts";
 import { runStagedServicePreflight } from "./servicePreflight.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
 import {
@@ -98,6 +99,21 @@ export class RefusedUpdates extends Context.Service<
 export const layerRefusedUpdates = Layer.effect(
   RefusedUpdates,
   SubscriptionRef.make<ReadonlyArray<ServerUpdateRefusal>>([]),
+);
+
+/**
+ * The newest release this server's own feed lists, once it has read it. Clients that connect
+ * ask the server instead of the upstream release index, which knows nothing about a fork's
+ * releases. Absent means unknown, not current.
+ */
+export class LatestRelease extends Context.Service<
+  LatestRelease,
+  SubscriptionRef.SubscriptionRef<ServerLatestRelease | undefined>
+>()("t3/cloud/selfUpdate/LatestRelease") {}
+
+export const layerLatestRelease = Layer.effect(
+  LatestRelease,
+  SubscriptionRef.make<ServerLatestRelease | undefined>(undefined),
 );
 
 /**
@@ -168,7 +184,11 @@ export function trackSwitchBlockReason(input: {
     : null;
 }
 
-export const make = Effect.fn("cloud.server_self_update.make")(function* () {
+export const make = Effect.fn("cloud.server_self_update.make")(function* (options?: {
+  /** The running version, for tests; the package's own by default. */
+  readonly version?: string;
+}) {
+  const runningVersion = options?.version ?? packageJson.version;
   const serverConfig = yield* ServerConfig.ServerConfig;
   const desktopAppUpdate = yield* DesktopAppUpdate.DesktopAppUpdate;
   const policy = yield* ManagedPolicy.ManagedPolicy;
@@ -179,13 +199,21 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const platform = yield* HostProcess.Platform;
   const arch = yield* HostProcess.Architecture;
   const httpClient = yield* HttpClient.HttpClient;
-  const mirror = managedUpdateMirror(policy.document);
-  const releaseBaseUrl =
-    mirror?.feedUrl ??
-    Option.getOrUndefined(yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option));
+  const environmentBaseUrl = Option.getOrUndefined(
+    yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option),
+  );
+  // The policy's mirror, then the environment, then a personal build's own feed. Anything else
+  // is stock: the upstream release index, downloading from the environment's base URL if set.
+  const feed = resolveReleaseFeed({
+    mirror: managedUpdateMirror(policy.document),
+    environmentBaseUrl,
+    currentVersion: runningVersion,
+  });
+  const releaseBaseUrl = feed?.feedUrl ?? environmentBaseUrl;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const installing = yield* Ref.make(false);
   const refusedUpdates = yield* RefusedUpdates;
+  const latestRelease = yield* LatestRelease;
 
   yield* pruneRuntimes({ baseDir: serverConfig.baseDir, managed: launcher.managed }).pipe(
     Effect.forkScoped,
@@ -262,7 +290,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
         platform,
         arch,
         releaseBaseUrl,
-        requirePublishedRelease: mirror !== undefined,
+        requirePublishedRelease: feed?.managed === true,
         validate: (runtime) =>
           runStagedServicePreflight({
             runner,
@@ -276,9 +304,9 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
           if (error._tag === "PinnedRuntimePreflightBlockedError") {
             return failWith(error.reason, error);
           }
-          if (mirror !== undefined && isUnpublishedRelease(error)) {
+          if (feed !== undefined && isUnpublishedRelease(error)) {
             return failWith(
-              `${mirror.organization}'s update mirror has no t3@${targetVersion} for this machine.`,
+              `${feed.organization}'s update mirror has no t3@${targetVersion} for this machine.`,
               error,
             );
           }
@@ -329,7 +357,34 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     }).pipe(Effect.onError(() => (stageOnly ? Effect.void : Ref.set(installing, false))));
   });
 
-  const channel = cliReleaseChannelOf(packageJson.version);
+  const channel = cliReleaseChannelOf(runningVersion);
+  // A personal build's clients cannot ask the upstream index about the fork's releases, so the
+  // server reads its own feed and tells them. Policy and environment feeds stay as they were.
+  if (
+    capability === "boot-service" &&
+    feed?.managed === false &&
+    serverConfig.devUrl === undefined &&
+    managedUpdateRefusal(policy.document, channel) === undefined
+  ) {
+    const publishLatestRelease = resolveMirrorVersion(feed, channel).pipe(
+      Effect.flatMap((version) =>
+        isExactServiceVersion(version)
+          ? SubscriptionRef.set(latestRelease, { version })
+          : Effect.void,
+      ),
+    );
+    yield* forkParked(
+      publishLatestRelease.pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not read the personal release feed.", {
+            reason: error.message,
+          }),
+        ),
+        Effect.repeat(Schedule.spaced("1 hour")),
+        Effect.delay("10 seconds"),
+      ),
+    );
+  }
   if (
     capability === "boot-service" &&
     launcher.protocol !== undefined &&
@@ -357,13 +412,13 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     const stageLatest = Effect.fn("cloud.server_self_update.stage_latest")(function* () {
       if ((yield* readAlwaysOn(secrets)) !== true) return;
       if (yield* Ref.get(installing)) return;
-      const targetVersion = yield* mirror === undefined
+      const targetVersion = yield* feed === undefined
         ? resolveNewestVersion(channel)
-        : resolveMirrorVersion(mirror, channel);
+        : resolveMirrorVersion(feed, channel);
       if (
         !isExactServiceVersion(targetVersion) ||
         targetVersion === refused ||
-        compareExactServiceVersions(targetVersion, staged ?? packageJson.version) <= 0
+        compareExactServiceVersions(targetVersion, staged ?? runningVersion) <= 0
       )
         return;
       yield* update({ targetVersion, stageOnly: true }).pipe(

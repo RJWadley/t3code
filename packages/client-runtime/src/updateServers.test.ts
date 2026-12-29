@@ -1,7 +1,13 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
-import { updateServers, updateServersResultText, type UpdatableMachine } from "./updateServers.ts";
+import {
+  findServerUpdates,
+  serverUpdatesKey,
+  updateServers,
+  updateServersResultText,
+  type UpdatableMachine,
+} from "./updateServers.ts";
 
 function machine(
   id: string,
@@ -74,5 +80,60 @@ describe("updateServers", () => {
       "manual",
       "viewer",
     ]);
+  });
+
+  it("takes the release a server reads from its own feed, and never asks upstream for it", async () => {
+    const withLatest = (id: string, serverVersion: string, latest: string | undefined) => {
+      const base = machine(id, serverVersion);
+      return {
+        ...base,
+        serverConfig: {
+          ...base.serverConfig!,
+          ...(latest === undefined ? {} : { latestRelease: { version: latest } }),
+        },
+      };
+    };
+    const asked: string[] = [];
+    const found = await findServerUpdates(
+      [
+        withLatest("fork-behind", "0.2.4", "0.2.7"),
+        withLatest("fork-current", "0.2.7", "0.2.7"),
+        // The feed is behind this server, as when a release was pulled.
+        withLatest("fork-ahead", "0.2.9", "0.2.7"),
+        // Not a track this server follows.
+        withLatest("fork-other-track", "0.2.4", "0.3.0-nightly.20261201.1"),
+        withLatest("stock", "2.0.0", undefined),
+      ],
+      {
+        findUpdate: async (version) => {
+          asked.push(version);
+          return "2.1.0";
+        },
+        errorText: String,
+      },
+    );
+
+    expect(
+      found.plan.map(({ label, targetVersion }) => `${label} ${targetVersion}`).toSorted(),
+    ).toEqual(["fork-behind 0.2.7", "stock 2.1.0"]);
+    expect(asked).toEqual(["2.0.0"]);
+    expect(found.issues).toEqual([]);
+  });
+
+  it("looks again when a server reports a newer release", () => {
+    const base = machine("fork", "0.2.4");
+    const key = (latest?: string) =>
+      serverUpdatesKey([
+        {
+          ...base,
+          serverConfig: {
+            ...base.serverConfig!,
+            ...(latest === undefined ? {} : { latestRelease: { version: latest } }),
+          },
+        },
+      ]);
+    expect(key("0.2.5")).not.toBe(key());
+    expect(key("0.2.5")).not.toBe(key("0.2.6"));
+    expect(key("0.2.5")).toBe(key("0.2.5"));
   });
 });

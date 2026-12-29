@@ -1213,6 +1213,15 @@ export const ServerUpdateRefusal = Schema.Struct({
 });
 export type ServerUpdateRefusal = typeof ServerUpdateRefusal.Type;
 
+/**
+ * The newest release on the feed this server updates from. A server whose releases the upstream
+ * index does not list reports it, since clients cannot find it there. Newer or not, clients compare.
+ */
+export const ServerLatestRelease = Schema.Struct({
+  version: TrimmedNonEmptyString,
+});
+export type ServerLatestRelease = typeof ServerLatestRelease.Type;
+
 export const ServerConfig = Schema.Struct({
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
@@ -1235,6 +1244,8 @@ export const ServerConfig = Schema.Struct({
   managedPolicy: Schema.optionalKey(ManagedPolicySummary),
   /** Releases this server refuses to install until it restarts, oldest first. */
   refusedUpdates: Schema.optionalKey(Schema.Array(ServerUpdateRefusal)),
+  /** Present once a server with its own release feed has read it; otherwise look upstream. */
+  latestRelease: Schema.optionalKey(ServerLatestRelease),
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /**
    * The shell can leave idle subagent children out of snapshots (`omitIdleSubagents`), and
@@ -1625,6 +1636,7 @@ export const ServerConfigDiscoveryUpdatedPayload = Schema.Struct({
   remoteOpenTargets: Schema.optionalKey(ForwardCompatibleArray(RemoteOpenTarget)),
   directEndpoints: Schema.optionalKey(ForwardCompatibleArray(ServerDirectEndpoint)),
   refusedUpdates: Schema.optionalKey(Schema.Array(ServerUpdateRefusal)),
+  latestRelease: Schema.optionalKey(ServerLatestRelease),
 });
 export type ServerConfigDiscoveryUpdatedPayload = typeof ServerConfigDiscoveryUpdatedPayload.Type;
 

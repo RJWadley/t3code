@@ -3,8 +3,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE } from "@t3tools/contracts/desktopBootstrap";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
-import type { ServerUpdateRefusal } from "@t3tools/contracts/server";
+import type { ServerLatestRelease, ServerUpdateRefusal } from "@t3tools/contracts/server";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -50,6 +51,10 @@ interface HarnessOptions {
   readonly requestUpdate?: ServiceLauncherClient.ServiceLauncherClient["Service"]["requestUpdate"];
   readonly desktopAppUpdate?: DesktopAppUpdate.DesktopAppUpdate["Service"];
   readonly policy?: ManagedPolicyDocument;
+  /** The running version; the package's own by default. */
+  readonly version?: string;
+  /** The version a staged release's preflight reports; 1.1.0 by default. */
+  readonly releaseVersion?: string;
 }
 
 // Three full days before the test clock's start, so background staging runs.
@@ -152,7 +157,11 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
         const result =
           blocked !== null
             ? { status: "blocked", ...blocked }
-            : { status: "ready", version: "1.1.0", launcherProtocol: Number(named) };
+            : {
+                status: "ready",
+                version: options.releaseVersion ?? "1.1.0",
+                launcherProtocol: Number(named),
+              };
         return {
           stdout: JSON.stringify(result),
           stderr: "",
@@ -187,8 +196,12 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
   );
   yield* secrets.set("environment-uptime", alwaysOnHistory);
   const refusedUpdates = yield* SubscriptionRef.make<ReadonlyArray<ServerUpdateRefusal>>([]);
-  const selfUpdate = yield* ServerSelfUpdate.make().pipe(
+  const latestRelease = yield* SubscriptionRef.make<ServerLatestRelease | undefined>(undefined);
+  const selfUpdate = yield* ServerSelfUpdate.make(
+    options.version === undefined ? undefined : { version: options.version },
+  ).pipe(
     Effect.provideService(ServerSelfUpdate.RefusedUpdates, refusedUpdates),
+    Effect.provideService(ServerSelfUpdate.LatestRelease, latestRelease),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ProcessRunner.ProcessRunner, runner),
     Effect.provideService(ServiceLauncherClient.ServiceLauncherClient, launcher),
@@ -212,7 +225,7 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
       ),
     ),
   );
-  return { selfUpdate, refusedUpdates, order, urls, baseDir, preflightProtocols };
+  return { selfUpdate, refusedUpdates, latestRelease, order, urls, baseDir, preflightProtocols };
 });
 
 it.layer(NodeServices.layer)("server self update", (it) => {
@@ -434,6 +447,116 @@ it.layer(NodeServices.layer)("server self update", (it) => {
         expect(transfers).toEqual(["download"]);
         expect(order).toEqual(["extract", "preflight", "preflight", "accept"]);
       }),
+  );
+
+  // A personal build (0.2.x) that neither a policy nor the environment gave a feed.
+  const personalFeed = "https://github.com/RJWadley/t3code/releases";
+  const personalHttp = (
+    latest: () => string,
+    urls: string[],
+    versions = ["0.2.7"],
+  ): HttpClient.HttpClient =>
+    releaseHttpClient([], urls, undefined, versions).pipe(
+      HttpClient.transform((response, request) => {
+        if (request.url === `${personalFeed}/latest/download/latest-linux.yml`) {
+          urls.push(request.url);
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, new Response(`version: ${latest()}\n`)),
+          );
+        }
+        return response;
+      }),
+    );
+
+  it.effect("personal build: publishes the feed's newest release and stages it from the feed", () =>
+    Effect.gen(function* () {
+      const urls: string[] = [];
+      const preflightStarted = yield* Deferred.make<void>();
+      const { latestRelease } = yield* makeHarness({
+        version: "0.2.4",
+        releaseVersion: "0.2.7",
+        preflightStarted,
+        httpClient: personalHttp(() => "0.2.7", urls),
+      });
+      const published = SubscriptionRef.changes(latestRelease).pipe(
+        Stream.filter((release) => release !== undefined),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+      yield* TestClock.adjust("1 minute");
+      expect(yield* published).toEqual({ version: "0.2.7" });
+      // Staging downloads and unpacks before its preflight starts.
+      yield* Deferred.await(preflightStarted);
+      // The newest release is named by the fork's manifest, and its files are pinned to its tag.
+      expect(urls).toContain(`${personalFeed}/latest/download/latest-linux.yml`);
+      expect(urls).toContain(`${personalFeed}/download/v0.2.7/SHA256SUMS`);
+      expect(urls).toContain(`${personalFeed}/download/v0.2.7/t3-0.2.7-linux-x64.tar.gz`);
+      expect(urls.filter((url) => !url.startsWith(personalFeed))).toEqual([]);
+    }),
+  );
+
+  it.effect("personal build: installs an explicit update from the pinned tag, never upstream", () =>
+    Effect.gen(function* () {
+      const urls: string[] = [];
+      const { selfUpdate } = yield* makeHarness({
+        version: "0.2.4",
+        releaseVersion: "0.2.7",
+        httpClient: personalHttp(() => "0.2.7", urls),
+      });
+      expect((yield* selfUpdate.update({ targetVersion: "0.2.7" })).updateId).toBe("launcher-id");
+      expect(urls).toEqual([
+        `${personalFeed}/download/v0.2.7/SHA256SUMS`,
+        `${personalFeed}/download/v0.2.7/t3-0.2.7-linux-x64.tar.gz`,
+      ]);
+    }),
+  );
+
+  it.effect("personal build: says the feed lacks a release instead of trying elsewhere", () =>
+    Effect.gen(function* () {
+      const urls: string[] = [];
+      const { selfUpdate } = yield* makeHarness({
+        version: "0.2.4",
+        releaseVersion: "0.2.7",
+        httpClient: personalHttp(() => "0.2.7", urls, ["0.2.7"]),
+      });
+      const error = yield* selfUpdate.update({ targetVersion: "0.2.9" }).pipe(Effect.flip);
+      expect(error.reason).toBe("RJWadley's update mirror has no t3@0.2.9 for this machine.");
+      expect(urls.filter((url) => !url.startsWith(personalFeed))).toEqual([]);
+    }),
+  );
+
+  it.effect("personal build: keeps the update source of an explicit environment feed", () =>
+    Effect.gen(function* () {
+      const urls: string[] = [];
+      const { latestRelease } = yield* makeHarness({
+        version: "0.2.4",
+        releaseVersion: "0.2.7",
+        httpClient: personalHttp(() => "0.2.7", urls),
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: { T3CODE_RELEASE_BASE_URL: "https://mirror.example.com/t3" },
+            }),
+          ),
+        ),
+      );
+      yield* TestClock.adjust("1 minute");
+      expect(yield* SubscriptionRef.get(latestRelease)).toBeUndefined();
+      expect(urls.some((url) => url.startsWith(personalFeed))).toBe(false);
+    }),
+  );
+
+  it.effect("stock build: leaves the update source alone", () =>
+    Effect.gen(function* () {
+      const urls: string[] = [];
+      const { latestRelease } = yield* makeHarness({
+        httpClient: personalHttp(() => "0.2.7", urls),
+      });
+      yield* TestClock.adjust("1 minute");
+      expect(yield* SubscriptionRef.get(latestRelease)).toBeUndefined();
+      expect(urls.some((url) => url.startsWith(personalFeed))).toBe(false);
+    }),
   );
 
   const stagingFrom = (latest: () => string) => ({

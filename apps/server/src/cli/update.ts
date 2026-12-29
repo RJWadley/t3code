@@ -53,6 +53,7 @@ import {
   isExactServiceVersion,
 } from "../cloud/serviceProtocol.ts";
 import { runStagedServicePreflight } from "../cloud/servicePreflight.ts";
+import { resolveReleaseFeed } from "../cloud/releaseFeed.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { managedUpdateMirror, managedUpdateRefusal } from "../policy/managedUpdates.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -479,6 +480,8 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   readonly allowDowngrade: boolean;
   readonly assumeYes: boolean;
   readonly githubToken?: string | undefined;
+  /** The running version, for tests; the package's own by default. */
+  readonly currentVersion?: string | undefined;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -489,10 +492,17 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   const httpClient = yield* HttpClient.HttpClient;
   const service = yield* BootService.BootService;
   const policy = yield* ManagedPolicy.ManagedPolicy;
-  const mirror = managedUpdateMirror(policy.document);
   const githubToken = resolveGithubToken(input.githubToken, environment);
 
-  const currentVersion = packageJson.version;
+  const currentVersion = input.currentVersion ?? packageJson.version;
+  // The policy's mirror, then T3CODE_RELEASE_BASE_URL, then a personal build's own feed. Only
+  // stock builds without either list releases on the upstream index.
+  const environmentBaseUrl = environment[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined;
+  const mirror = resolveReleaseFeed({
+    mirror: managedUpdateMirror(policy.document),
+    environmentBaseUrl,
+    currentVersion,
+  });
   const channel = input.channel ?? cliReleaseChannelOf(currentVersion);
   const refusal = managedUpdateRefusal(
     policy.document,
@@ -622,8 +632,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     }
   }
 
-  const releaseBaseUrl =
-    mirror?.feedUrl ?? (environment[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined);
+  const releaseBaseUrl = mirror?.feedUrl ?? environmentBaseUrl;
   const runtime = yield* ensurePinnedRuntimeInstalled({
     onProgress: progress.report,
     baseDir: input.baseDir,
@@ -636,7 +645,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     arch,
     releaseBaseUrl,
     githubToken: releaseBaseUrl === undefined ? githubToken : undefined,
-    requirePublishedRelease: mirror !== undefined,
+    requirePublishedRelease: mirror?.managed === true,
     validate: (runtime) =>
       runStagedServicePreflight({
         runner,

@@ -108,6 +108,7 @@ import {
   type ServerConfigStreamEvent,
   type ServerDirectEndpoint,
   type ServerTelemetryStatus,
+  type ServerLatestRelease,
   type ServerUpdateRefusal,
   type ServerLifecycleStreamEvent,
   type ServerProvider,
@@ -440,6 +441,7 @@ const withLateConfigDiscovery = <E, R>(
   environmentLabel: Effect.Effect<string>,
   scratchRoot: Effect.Effect<Option.Option<string>>,
   refusedUpdatesChanges: Stream.Stream<ReadonlyArray<ServerUpdateRefusal>>,
+  latestReleaseChanges: Stream.Stream<ServerLatestRelease | undefined>,
   options?: { readonly discoveryDeltas?: boolean },
 ) => {
   const discoveryDeltas = options?.discoveryDeltas === true;
@@ -510,8 +512,12 @@ const withLateConfigDiscovery = <E, R>(
     Stream.map((refusals) => ({ type: "refusedUpdatesChanged" as const, refusals })),
   );
 
+  const latestRelease = latestReleaseChanges.pipe(
+    Stream.map((release) => ({ type: "latestReleaseChanged" as const, release })),
+  );
+
   return Stream.merge(
-    Stream.merge(labelledUpdates, refusedUpdates),
+    Stream.merge(labelledUpdates, Stream.merge(refusedUpdates, latestRelease)),
     Stream.merge(
       lateEditorConfig,
       Stream.merge(lateRemoteOpenTargets, Stream.merge(lateDirectEndpoints, lateScratchRoot)),
@@ -587,6 +593,25 @@ const withLateConfigDiscovery = <E, R>(
               [
                 discoveryDeltas
                   ? { version: 1, type: "discoveryUpdated", payload: { refusedUpdates } }
+                  : { version: 1, type: "snapshot", config: next },
+              ],
+            ];
+          }
+          case "latestReleaseChanged": {
+            const latestRelease = event.release;
+            // Unknown at start, and a server never forgets what it read.
+            if (
+              latestRelease === undefined ||
+              latestRelease.version === current.latestRelease?.version
+            ) {
+              return [current, []];
+            }
+            const next = { ...current, latestRelease };
+            return [
+              next,
+              [
+                discoveryDeltas
+                  ? { version: 1, type: "discoveryUpdated", payload: { latestRelease } }
                   : { version: 1, type: "snapshot", config: next },
               ],
             ];
@@ -2336,6 +2361,7 @@ export const layerServerConfigWsRpc = (options: {
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const refusedUpdatesRef = yield* ServerSelfUpdate.RefusedUpdates;
+      const latestReleaseRef = yield* ServerSelfUpdate.LatestRelease;
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
       const hostResources = yield* HostResources.HostResources;
       const deviceHostContext =
@@ -2374,6 +2400,7 @@ export const layerServerConfigWsRpc = (options: {
           scratchWorkspaceRoot,
           lastEventLoopStall,
           refusedUpdates,
+          latestRelease,
         } = yield* Effect.all(
           {
             keybindingsConfig: loadOptions.omitKeybindings
@@ -2392,6 +2419,7 @@ export const layerServerConfigWsRpc = (options: {
             scratchWorkspaceRoot: managedFolders.scratchRoot,
             lastEventLoopStall: eventLoopMonitor.latestNoticeableStall,
             refusedUpdates: SubscriptionRef.get(refusedUpdatesRef),
+            latestRelease: SubscriptionRef.get(latestReleaseRef),
           },
           { concurrency: "unbounded" },
         );
@@ -2483,6 +2511,7 @@ export const layerServerConfigWsRpc = (options: {
             ? {}
             : { managedPolicy: serverSettings.managedPolicy }),
           ...(refusedUpdates.length === 0 ? {} : { refusedUpdates }),
+          ...(latestRelease === undefined ? {} : { latestRelease }),
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
           threadLinkMetadata: true,
@@ -2901,6 +2930,7 @@ export const layerServerConfigWsRpc = (options: {
                 serverConfig.environment.capabilities.serverUpdateStaging === true
                   ? SubscriptionRef.changes(refusedUpdatesRef)
                   : Stream.empty,
+                SubscriptionRef.changes(latestReleaseRef),
                 { discoveryDeltas: input.discoveryDeltas === true },
               );
               const knownConfigMatched =
@@ -5317,6 +5347,7 @@ export const layer = Layer.unwrap(
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const refusedUpdates = yield* ServerSelfUpdate.RefusedUpdates;
+    const latestRelease = yield* ServerSelfUpdate.LatestRelease;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const npmRelease = yield* NpmRelease.NpmRelease;
     const pullRequests = yield* PullRequestService.PullRequestService;
@@ -5361,6 +5392,7 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(NpmRelease.NpmRelease, npmRelease)),
               Layer.provide(Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate)),
               Layer.provide(Layer.succeed(ServerSelfUpdate.RefusedUpdates, refusedUpdates)),
+              Layer.provide(Layer.succeed(ServerSelfUpdate.LatestRelease, latestRelease)),
               // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
               Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
               Layer.provide(Layer.succeed(IssueService.IssueService, issues)),

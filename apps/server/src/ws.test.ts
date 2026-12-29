@@ -437,6 +437,7 @@ const makeLayerConfigSources = () => {
   const platform = Layer.mergeAll(
     FeatureFlags.layer,
     ServerSelfUpdate.layerRefusedUpdates,
+    ServerSelfUpdate.layerLatestRelease,
     McpProviderSessions.layer,
     EventLoopMonitor.layer,
     Keybindings.layer,
@@ -2203,6 +2204,16 @@ it.effect(
         version: 1,
         type: "discoveryUpdated",
         payload: { refusedUpdates },
+      });
+      yield* acknowledge;
+
+      // A server reading its own release feed tells connected clients what it found there.
+      const latestRelease = { version: "0.2.7" };
+      yield* SubscriptionRef.set(yield* ServerSelfUpdate.LatestRelease, latestRelease);
+      assert.deepEqual(yield* Queue.take(responses), {
+        version: 1,
+        type: "discoveryUpdated",
+        payload: { latestRelease },
       });
       yield* acknowledge;
 

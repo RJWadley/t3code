@@ -250,6 +250,101 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
   );
 });
 
+it.layer(NodeServices.layer)("t3 update on a personal build", (it) => {
+  const feed = "https://github.com/RJWadley/t3code/releases";
+  const runPersonal = (
+    environment: Readonly<Record<string, string>>,
+    input: {
+      readonly channel?: "stable" | "nightly" | "preview";
+      readonly githubToken?: string;
+    } = {},
+  ) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-personal-" });
+      const requested: string[] = [];
+      const error = yield* runUpdate({
+        baseDir,
+        logsDir: baseDir,
+        databasePath: `${baseDir}/state.sqlite`,
+        serverRuntimeStatePath: `${baseDir}/server-runtime.json`,
+        channel: input.channel,
+        requestedVersion: undefined,
+        allowDowngrade: false,
+        assumeYes: true,
+        githubToken: input.githubToken,
+        currentVersion: "0.2.4",
+      }).pipe(
+        Effect.flip,
+        Effect.provide(
+          Layer.mergeAll(
+            ManagedPolicy.layerTest(),
+            emptyBootServiceLayer({ baseDir, logsDir: baseDir }),
+            unusedProcessRunnerLayer,
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((request) => {
+                requested.push(request.url);
+                return Effect.succeed(
+                  HttpClientResponse.fromWeb(
+                    request,
+                    request.url === `${feed}/latest/download/latest-linux.yml`
+                      ? new Response("version: 0.2.7\n")
+                      : new Response("", { status: 404 }),
+                  ),
+                );
+              }),
+            ),
+            Layer.fresh(TestConsole.layer),
+          ),
+        ),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.Architecture, "x64"),
+        Effect.provideService(HostProcess.Environment, { PATH: "", ...environment }),
+      );
+      return { error, requested };
+    });
+
+  it.effect("finds the newest release on the fork's feed and downloads it from its tag", () =>
+    Effect.gen(function* () {
+      // The token is for upstream's API and must not leave for the fork's feed or any other host.
+      const { error, requested } = yield* runPersonal({}, { githubToken: "gh-secret" });
+      assert.equal(error.message, "RJWadley's update mirror has no t3@0.2.7 for this machine.");
+      assert.deepStrictEqual(requested, [
+        `${feed}/latest/download/latest-linux.yml`,
+        `${feed}/download/v0.2.7/SHA256SUMS`,
+      ]);
+    }),
+  );
+
+  it.effect("does not fall back to upstream for a channel the fork does not publish", () =>
+    Effect.gen(function* () {
+      const preview = yield* runPersonal({}, { channel: "preview" });
+      assert.equal(preview.error.message, "RJWadley's update mirror has no preview builds.");
+      const nightly = yield* runPersonal({}, { channel: "nightly" });
+      assert.equal(
+        nightly.error.message,
+        "Could not read nightly-linux.yml from RJWadley's update mirror.",
+      );
+      for (const { requested } of [preview, nightly]) {
+        assert.isTrue(requested.every((url) => url.startsWith(feed)));
+        assert.isFalse(requested.some((url) => url.includes("api.github.com")));
+      }
+    }),
+  );
+
+  it.effect("leaves an explicit release base URL in charge of downloads", () =>
+    Effect.gen(function* () {
+      const { error, requested } = yield* runPersonal({
+        T3CODE_RELEASE_BASE_URL: "https://mirror.example.com/t3code",
+      });
+      // Stock behavior: the upstream index names the release, the environment's host serves it.
+      assert.isTrue(requested.every((url) => !url.startsWith(feed)));
+      assert.isDefined(error);
+    }),
+  );
+});
+
 it.layer(NodeServices.layer)("t3 update launcher", (it) => {
   it.effect.each([
     { via: "the physical T3 home", symlinked: false },

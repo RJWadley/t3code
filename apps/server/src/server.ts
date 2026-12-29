@@ -1169,6 +1169,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(layerDesktopAppUpdate),
       Layer.provide(ServerSecretStore.layer),
       Layer.provideMerge(ServerSelfUpdate.layerRefusedUpdates),
+      Layer.provideMerge(ServerSelfUpdate.layerLatestRelease),
     ),
   ),
   Layer.provide(ProviderMaintenanceRunner.layer),

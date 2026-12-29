@@ -12,6 +12,24 @@ import { refusedUpdateReason, type ServerUpdateState } from "./state/server.ts";
 interface ManagedConfig {
   readonly managedPolicy?: ServerConfig["managedPolicy"];
   readonly refusedUpdates?: NonNullable<ServerConfig["refusedUpdates"]>;
+  readonly latestRelease?: ServerConfig["latestRelease"];
+}
+
+/**
+ * The release a server's own feed offers it, for servers that read one (a personal fork's
+ * releases are not on the upstream index). The newer version, null when it is current, or
+ * undefined when the server does not say and the caller should look upstream as usual.
+ */
+export function advertisedServerUpdate(
+  config: Pick<ManagedConfig, "latestRelease"> | null | undefined,
+  runningVersion: string,
+): string | null | undefined {
+  const latest = config?.latestRelease?.version;
+  if (latest === undefined) return undefined;
+  return cliReleaseChannelOf(latest) === cliReleaseChannelOf(runningVersion) &&
+    compareSemverVersions(latest, runningVersion) > 0
+    ? latest
+    : null;
 }
 
 export interface UpdatableMachine {
@@ -161,8 +179,13 @@ export async function findServerUpdates(
     machines.map(async (machine) => {
       const version = machine.serverConfig?.environment.serverVersion;
       if (!machine.connected || version === undefined) return;
-      const lookup = lookups.get(version) ?? steps.findUpdate(version);
-      lookups.set(version, lookup);
+      // A server that reads its own feed answers for itself; the rest share one upstream lookup.
+      const advertised = advertisedServerUpdate(machine.serverConfig, version);
+      const lookup =
+        advertised !== undefined
+          ? Promise.resolve(advertised)
+          : (lookups.get(version) ?? steps.findUpdate(version));
+      if (advertised === undefined) lookups.set(version, lookup);
       const { environmentId, label } = machine;
       try {
         const targetVersion = await lookup;
@@ -193,6 +216,7 @@ export const serverUpdatesKey = (machines: ReadonlyArray<UpdatableMachine>): str
               updateState.status === "running",
               serverConfig.refusedUpdates ?? null,
               serverConfig.managedPolicy ?? null,
+              serverConfig.latestRelease ?? null,
             ],
           ]
         : [],

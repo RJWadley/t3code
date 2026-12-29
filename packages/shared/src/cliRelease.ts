@@ -8,6 +8,19 @@ export const CLI_RELEASES_PAGE_URL = `https://github.com/${CLI_RELEASE_REPOSITOR
 export const CLI_RELEASE_CHECKSUMS_FILE = "SHA256SUMS";
 export const CLI_RELEASE_BASE_URL_ENV = "T3CODE_RELEASE_BASE_URL";
 
+/**
+ * The personal fork's release feed. GitHub serves the manifest at `latest/download` and pins
+ * archives and checksums to the checked tag (see {@link cliReleaseAssetUrl}).
+ */
+export const PERSONAL_RELEASE_FEED_URL =
+  "https://github.com/RJWadley/t3code/releases/latest/download/";
+export const PERSONAL_RELEASE_ORGANIZATION = "RJWadley";
+
+/** Personal builds are published as stable `0.2.<run number>`; upstream's own line is 0.1.x. */
+export function isPersonalReleaseVersion(version: string): boolean {
+  return /^0\.2\.\d+$/.test(version.trim());
+}
+
 // Keep archive keys aligned with the Linux matrix, Windows ARM64 build, and cli_archive rows in release.yml,
 // and with the SSH runner's host check in packages/ssh/src/tunnel.ts.
 // Node single-executables do not support darwin-x64 and segfault at startup.

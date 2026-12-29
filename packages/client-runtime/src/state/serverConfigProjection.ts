@@ -373,6 +373,9 @@ export function applyServerConfigProjection(
         if (payload.refusedUpdates !== undefined) {
           next = { ...next, refusedUpdates: payload.refusedUpdates };
         }
+        if (payload.latestRelease !== undefined) {
+          next = { ...next, latestRelease: payload.latestRelease };
+        }
         if (payload.remoteOpenTargets !== undefined) {
           next = {
             ...next,
