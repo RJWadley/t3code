@@ -1,0 +1,13 @@
+[Unit]
+Description=Verify and sign completed personal T3 drafts
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 -I %h/.local/share/t3-personal/bin/sign_release.py --publish
+UMask=0077
+TimeoutStartSec=25min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
