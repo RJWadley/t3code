@@ -64,7 +64,15 @@ export function cliReleaseAssetUrl(
   fileName: string,
   baseUrl: string | undefined = CLI_RELEASE_DEFAULT_BASE_URL,
 ): string {
-  return releaseAssetUrl(baseUrl?.trim() || CLI_RELEASE_DEFAULT_BASE_URL, `v${version}`, fileName);
+  const feed = new URL(baseUrl?.trim() || CLI_RELEASE_DEFAULT_BASE_URL);
+  // GitHub serves the manifest at latest/download but pins archives and checksums to a tag.
+  if (feed.origin === "https://github.com") {
+    feed.pathname = feed.pathname.replace(
+      /^(\/[^/]+\/[^/]+\/releases)\/latest\/download\/?$/,
+      "$1/download",
+    );
+  }
+  return releaseAssetUrl(feed.href, `v${version}`, fileName);
 }
 
 export function parseChecksums(text: string): ReadonlyMap<string, string> {

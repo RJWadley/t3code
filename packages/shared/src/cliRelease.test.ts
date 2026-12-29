@@ -1,8 +1,27 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { cliArchiveTarCommand, newestCliReleaseVersion, parseChecksums } from "./cliRelease.ts";
+import {
+  cliReleaseAssetUrl,
+  releaseAssetUrl,
+  cliArchiveTarCommand,
+  newestCliReleaseVersion,
+  parseChecksums,
+} from "./cliRelease.ts";
 
 describe("cliRelease", () => {
+  it("reads GitHub manifests from latest but pins downloads to the checked release", () => {
+    const root = "https://github.com/example/fork/releases";
+    const feed = root + "/latest/download/";
+    expect(releaseAssetUrl(feed, "latest-linux.yml")).toBe(feed + "latest-linux.yml");
+    for (const file of ["SHA256SUMS", "t3-1.2.3-linux-x64.tar.gz"]) {
+      expect(cliReleaseAssetUrl("1.2.3", file, feed)).toBe(root + "/download/v1.2.3/" + file);
+    }
+    const custom = "https://example.org/a/b/releases/latest/download";
+    expect(cliReleaseAssetUrl("1.2.3", "SHA256SUMS", custom + "?key=test")).toBe(
+      custom + "/v1.2.3/SHA256SUMS?key=test",
+    );
+  });
+
   it("parses sha256sum output including binary-mode markers", () => {
     const checksums = parseChecksums(
       [
