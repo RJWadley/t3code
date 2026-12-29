@@ -42,14 +42,25 @@ const asError = (cause: unknown) =>
  * The argument reads the server version, which an outdated server only
  * reports through a separate description request.
  */
+export interface EnvironmentReleaseCheckInput {
+  readonly readServerVersion: () => Promise<string>;
+  /** What the server's own feed says about `version`, when it does; see `serverUpdateLookup`. */
+  readonly ownFeedUpdate?: (version: string) => string | null | undefined;
+}
+
 export const environmentReleaseCheckAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.fn((readServerVersion: () => Promise<string>) =>
+  Atom.fn(({ readServerVersion, ownFeedUpdate }: EnvironmentReleaseCheckInput) =>
     Effect.gen(function* () {
       const fromVersion = yield* Effect.tryPromise({ try: readServerVersion, catch: asError });
-      const targetVersion = yield* Effect.tryPromise({
-        try: (signal) => findEnvironmentUpdate(fromVersion, signal),
-        catch: asError,
-      }).pipe(
+      const ownFeed = ownFeedUpdate?.(fromVersion);
+      const targetVersion = yield* (
+        ownFeed !== undefined
+          ? Effect.succeed(ownFeed)
+          : Effect.tryPromise({
+              try: (signal) => findEnvironmentUpdate(fromVersion, signal),
+              catch: asError,
+            })
+      ).pipe(
         Effect.timeoutOrElse({
           duration: "20 seconds",
           orElse: () =>

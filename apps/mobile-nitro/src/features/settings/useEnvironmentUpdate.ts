@@ -11,6 +11,7 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { serverUpdateLookup } from "@t3tools/client-runtime/update-servers";
 import { AuthEnvironmentMaintainScope, sessionGrantsScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { sessionPermissionsUnavailableMessage } from "@t3tools/shared/authScopeOptions";
@@ -72,12 +73,22 @@ export function useEnvironmentUpdate(input: {
           })
         : null;
     const fromVersion = described?._tag === "Success" ? described.value.serverVersion : known;
+    // A server that reads its own release feed names its update; upstream cannot know it.
+    const ownFeed =
+      outdated || fromVersion === undefined
+        ? undefined
+        : serverUpdateLookup(
+            appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId)),
+            fromVersion,
+          );
     const found =
       described?._tag === "Failure" || fromVersion === undefined
         ? described
-        : await runAtomCommand(appAtomRegistry, checkEnvironmentUpdate, fromVersion, {
-            reportFailure: false,
-          });
+        : ownFeed !== undefined
+          ? { _tag: "Success" as const, value: ownFeed }
+          : await runAtomCommand(appAtomRegistry, checkEnvironmentUpdate, fromVersion, {
+              reportFailure: false,
+            });
     busy.current = false;
     setChecking(false);
     if (found?._tag === "Failure") {

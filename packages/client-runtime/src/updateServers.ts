@@ -1,7 +1,11 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
 import type { ServerConfig } from "@t3tools/contracts/server";
-import { cliReleaseChannelOf, shortReleaseVersion } from "@t3tools/shared/cliRelease";
+import {
+  cliReleaseChannelOf,
+  isPersonalReleaseVersion,
+  shortReleaseVersion,
+} from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
 
@@ -12,7 +16,7 @@ import { refusedUpdateReason, type ServerUpdateState } from "./state/server.ts";
 interface ManagedConfig {
   readonly managedPolicy?: ServerConfig["managedPolicy"];
   readonly refusedUpdates?: NonNullable<ServerConfig["refusedUpdates"]>;
-  readonly latestRelease?: ServerConfig["latestRelease"];
+  readonly latestRelease?: NonNullable<ServerConfig["latestRelease"]>;
 }
 
 /**
@@ -130,6 +134,22 @@ export function serverUpdateSkipReason(
     : null;
 }
 
+/**
+ * What to answer for a server without asking the upstream release index: the newer release its
+ * own feed offers, or null when it is current. A personal build whose feed is not read yet gets
+ * null too, since upstream knows nothing of its releases. undefined means to look upstream as
+ * usual, which is every other server.
+ */
+export function serverUpdateLookup(
+  config: Pick<ManagedConfig, "latestRelease"> | null | undefined,
+  runningVersion: string,
+): string | null | undefined {
+  const advertised = advertisedServerUpdate(config, runningVersion);
+  // Not `??`: null is an answer (current), and only undefined means nothing was said.
+  if (advertised !== undefined) return advertised;
+  return isPersonalReleaseVersion(runningVersion) ? null : undefined;
+}
+
 /** Whether the server can install an update itself, or have its desktop app do it. */
 export const supportsServerUpdate = ({
   serverSelfUpdate,
@@ -180,7 +200,7 @@ export async function findServerUpdates(
       const version = machine.serverConfig?.environment.serverVersion;
       if (!machine.connected || version === undefined) return;
       // A server that reads its own feed answers for itself; the rest share one upstream lookup.
-      const advertised = advertisedServerUpdate(machine.serverConfig, version);
+      const advertised = serverUpdateLookup(machine.serverConfig, version);
       const lookup =
         advertised !== undefined
           ? Promise.resolve(advertised)

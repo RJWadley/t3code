@@ -140,6 +140,67 @@ describe("collectServerUpdateTargets", () => {
   });
 });
 
+describe("collectServerUpdateTargets for personal servers", () => {
+  const advertising = (base: UpdateEverythingMachine, latest: string): UpdateEverythingMachine => ({
+    ...base,
+    serverConfig: { ...base.serverConfig!, latestRelease: { version: latest } },
+  });
+
+  it("offers each server what its own feed names, never the fleet's upstream version", () => {
+    const { targets, skipped } = collectServerUpdateTargets(
+      [
+        advertising(machine("behind", "0.2.4", "boot-service"), "0.2.7"),
+        advertising(machine("also-behind", "0.2.5", "boot-service"), "0.2.8"),
+        advertising(machine("current", "0.2.7", "boot-service"), "0.2.7"),
+        // Its feed has not been read yet, and the fleet's version is upstream's.
+        machine("unread", "0.2.4", "boot-service"),
+        machine("stock", "0.1.14", "boot-service"),
+      ],
+      "0.1.18",
+    );
+    expect(targets.map((target) => [target.serverLabel, target.targetVersion])).toEqual([
+      ["behind", "0.2.7"],
+      ["also-behind", "0.2.8"],
+      ["stock", "0.1.18"],
+    ]);
+    expect(skipped).toEqual([]);
+  });
+
+  it("lets a personal app's version move a server that has not read its feed", () => {
+    const { targets } = collectServerUpdateTargets(
+      [
+        machine("unread", "0.2.4", "boot-service"),
+        // Upstream's updater cannot fetch a personal release.
+        machine("stock", "0.1.14", "boot-service"),
+      ],
+      "0.2.9",
+    );
+    expect(targets.map((target) => [target.serverLabel, target.targetVersion])).toEqual([
+      ["unread", "0.2.9"],
+    ]);
+  });
+
+  it("keeps a retried release even when the feed has moved on", () => {
+    const behind = advertising(machine("behind", "0.2.4", "boot-service"), "0.2.8");
+    expect(
+      resolveRestoredRetry(
+        {
+          environmentId: behind.environmentId,
+          label: "behind",
+          updatesProviders: false,
+          server: null,
+          handedOffVersion: "0.2.7",
+          startedAt: 0,
+          result: "failed",
+          failure: "boom",
+          providerFailure: null,
+        },
+        [behind],
+      ),
+    ).toMatchObject({ targetVersion: "0.2.7" });
+  });
+});
+
 describe("collectChannelSwitchTargets", () => {
   const NIGHTLY = "0.1.4-nightly.20261027.3796";
   const OLD_NIGHTLY = "0.1.3-nightly.20261001.3500";

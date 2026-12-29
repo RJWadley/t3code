@@ -6,6 +6,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { serverUpdateLookup } from "@t3tools/client-runtime/update-servers";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { sessionPermissionsUnavailableMessage } from "@t3tools/shared/authScopeOptions";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -61,15 +62,24 @@ export function useEnvironmentUpdate(input: {
   const runCheck = () => {
     if (checkResult.waiting) return;
     setInstalled(null);
-    // The setter calls a function it is given, so the check is wrapped in one.
-    startCheck(() => async () => {
-      const known = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))
-        ?.environment.serverVersion;
-      if (!outdated && known !== undefined) return known;
-      // A server this old only says its version when asked for an update.
-      const described = await describe(environmentId);
-      if (AsyncResult.isFailure(described)) throw squashAtomCommandFailure(described);
-      return described.value.serverVersion;
+    startCheck({
+      readServerVersion: async () => {
+        const known = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))
+          ?.environment.serverVersion;
+        if (!outdated && known !== undefined) return known;
+        // A server this old only says its version when asked for an update.
+        const described = await describe(environmentId);
+        if (AsyncResult.isFailure(described)) throw squashAtomCommandFailure(described);
+        return described.value.serverVersion;
+      },
+      // A server that reads its own release feed names its update; upstream cannot know it.
+      ownFeedUpdate: (version) =>
+        outdated
+          ? undefined
+          : serverUpdateLookup(
+              appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId)),
+              version,
+            ),
     });
   };
   const run = async (targetVersion: string) => {

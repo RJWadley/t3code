@@ -1,7 +1,11 @@
 import { getMessages, useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionErrorText } from "@t3tools/client-runtime/connection";
-import { cliReleaseChannelOf, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import {
+  cliReleaseChannelOf,
+  desktopUpdateChannelOf,
+  isPersonalReleaseVersion,
+} from "@t3tools/shared/cliRelease";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -90,11 +94,13 @@ export function useUpdateEverything(
   }));
   // Servers follow the registry only when this app updates in the same run, so they never move
   // ahead of it. Preview builds have no registry track. A managed fleet can install from an update
-  // mirror that trails the registry, so it keeps the version this app found.
+  // mirror that trails the registry, so it keeps the version this app found. Personal builds are
+  // not on the upstream registry: the app's own version or the server's feed names their target.
   const registry = useAtomValue(
     lookUpNewest &&
       localUpdateVersion !== null &&
       cliReleaseChannelOf(appVersion) !== "preview" &&
+      !isPersonalReleaseVersion(appVersion) &&
       machines.every((machine) => machine.serverConfig?.managedPolicy === undefined)
       ? npmReleaseAtom(desktopUpdateChannelOf(appVersion))
       : noRegistryLookupAtom,

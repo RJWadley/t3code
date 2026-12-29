@@ -1,4 +1,5 @@
 import {
+  advertisedServerUpdate,
   machineUnavailableReason,
   managedMachineUpdateDenial,
   serverUpdateSkipReason,
@@ -12,7 +13,11 @@ import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ServerConfig } from "@t3tools/contracts/server";
-import { cliReleaseChannelOf, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import {
+  cliReleaseChannelOf,
+  desktopUpdateChannelOf,
+  isPersonalReleaseVersion,
+} from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { formatConjunctionList } from "@t3tools/client-runtime/list-format";
 import { getLocale, type M, mSource, msg, plural, part } from "gt-react";
@@ -35,6 +40,7 @@ export interface UpdateEverythingMachine extends UpdatableMachine {
     readonly settings: Pick<ServerConfig["settings"], "continueThreadsAfterServerUpdate">;
     readonly managedPolicy?: ServerConfig["managedPolicy"];
     readonly refusedUpdates?: NonNullable<ServerConfig["refusedUpdates"]>;
+    readonly latestRelease?: NonNullable<ServerConfig["latestRelease"]>;
   } | null;
   readonly hostedByThisApp: boolean;
 }
@@ -87,13 +93,35 @@ export function resolveFleetTargetVersion(
     : appTarget;
 }
 
+/**
+ * The release one server should move to, or null when there is none. A server reading its own
+ * feed says what it offers; the rest follow the fleet, but personal and upstream builds never
+ * target each other, since neither updater can fetch the other's releases.
+ */
+function resolveServerTargetVersion(
+  config: Pick<ServerConfig, "environment" | "latestRelease"> | null,
+  fleetTargetVersion: string,
+  useAdvertised = true,
+): string | null {
+  if (config === null) return fleetTargetVersion;
+  const running = config.environment.serverVersion;
+  const advertised = useAdvertised ? advertisedServerUpdate(config, running) : undefined;
+  if (advertised !== undefined) return advertised;
+  return isPersonalReleaseVersion(running) === isPersonalReleaseVersion(fleetTargetVersion)
+    ? fleetTargetVersion
+    : null;
+}
+
 /** Skip current and app-hosted servers; the latter update with the app and would relaunch mid-run.
  * Desktop-managed servers use their own feed. Each server's updater checks that it can install the
- * release before it restarts, so no registry precheck runs here. */
+ * release before it restarts, so no registry precheck runs here. Each target names its own
+ * server's release (see {@link resolveServerTargetVersion}); `fleetTargetVersion` is the default. */
 export function collectServerUpdateTargets(
   machines: ReadonlyArray<UpdateEverythingMachine>,
-  targetVersion: string,
+  fleetTargetVersion: string,
   resolve: MessageResolver = mSource,
+  /** False when the version was already chosen, as when retrying a release handed off earlier. */
+  useAdvertised = true,
 ): {
   readonly targets: ServerUpdateTarget[];
   readonly skipped: SkippedMachine[];
@@ -106,6 +134,8 @@ export function collectServerUpdateTargets(
   for (const machine of machines) {
     const config = machine.serverConfig;
     if (machine.hostedByThisApp) continue;
+    const targetVersion = resolveServerTargetVersion(config, fleetTargetVersion, useAdvertised);
+    if (targetVersion === null) continue;
     if (
       config !== null &&
       resolveVersionMismatch(config.environment.serverVersion, targetVersion) === null
@@ -594,7 +624,7 @@ export function resolveRestoredRetry(
   ) {
     return "current";
   }
-  return collectServerUpdateTargets([current], targetVersion, m).targets[0] ?? null;
+  return collectServerUpdateTargets([current], targetVersion, m, false).targets[0] ?? null;
 }
 
 export function isServerUpdateHandedOff(state: ServerUpdateState): boolean {

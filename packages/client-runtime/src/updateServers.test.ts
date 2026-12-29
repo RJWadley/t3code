@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   findServerUpdates,
+  serverUpdateLookup,
   serverUpdatesKey,
   updateServers,
   updateServersResultText,
@@ -102,6 +103,8 @@ describe("updateServers", () => {
         withLatest("fork-ahead", "0.2.9", "0.2.7"),
         // Not a track this server follows.
         withLatest("fork-other-track", "0.2.4", "0.3.0-nightly.20261201.1"),
+        // Its feed has not been read yet; upstream cannot know its releases, so nothing is asked.
+        withLatest("fork-unread", "0.2.4", undefined),
         withLatest("stock", "2.0.0", undefined),
       ],
       {
@@ -118,6 +121,21 @@ describe("updateServers", () => {
     ).toEqual(["fork-behind 0.2.7", "stock 2.1.0"]);
     expect(asked).toEqual(["2.0.0"]);
     expect(found.issues).toEqual([]);
+  });
+
+  it("tells a current feed from no answer: only no answer on a stock server asks upstream", () => {
+    const at = (latestRelease?: { version: string }) => ({ latestRelease }) as never;
+    // Current (null) and newer (version) are answers, for any server that reports them.
+    expect(serverUpdateLookup(at({ version: "1.2.0" }), "1.2.0")).toBeNull();
+    expect(serverUpdateLookup(at({ version: "1.3.0" }), "1.2.0")).toBe("1.3.0");
+    expect(serverUpdateLookup(at({ version: "0.2.7" }), "0.2.7")).toBeNull();
+    // Nothing reported: stock and mirror-configured servers ask upstream as before.
+    expect(serverUpdateLookup(at(), "1.2.0")).toBeUndefined();
+    expect(serverUpdateLookup(null, "1.2.0")).toBeUndefined();
+    expect(serverUpdateLookup(at(), "0.1.18")).toBeUndefined();
+    // A personal build that has not read its feed is never sent upstream.
+    expect(serverUpdateLookup(at(), "0.2.4")).toBeNull();
+    expect(serverUpdateLookup(null, "0.2.4")).toBeNull();
   });
 
   it("looks again when a server reports a newer release", () => {
