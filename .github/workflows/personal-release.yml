@@ -1,0 +1,180 @@
+name: Personal release
+on:
+  push:
+    branches: [personal/releases]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tested build to GitHub Releases
+        type: boolean
+        default: false
+  schedule:
+    - cron: "37 10 * * *"
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: personal-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'RJWadley/t3code' &&
+      (github.event_name != 'schedule' || vars.PERSONAL_AUTO_RELEASE == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      ref: ${{ steps.source.outputs.ref }}
+      version: ${{ steps.source.outputs.version }}
+      desktop: ${{ steps.source.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: personal/releases
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - id: source
+        name: Replay personal commits on the latest published upstream nightly
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DESKTOP: ${{ vars.PERSONAL_DESKTOP == 'true' }}
+        run: |
+          set -euo pipefail
+          ref=$(git rev-parse HEAD)
+          upstream=https://github.com/pingdotgg/t3code.git
+          tag=$(gh api repos/pingdotgg/t3code/releases --jq '[.[] | select(.prerelease and (.draft | not)) | .tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+-nightly\\.[0-9]{8}\\.[0-9]+$"))][0]')
+          [[ "$tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+-nightly[.][0-9]{8}[.][0-9]+$ ]]
+          git fetch --no-tags "$upstream" main
+          base=$(git merge-base HEAD FETCH_HEAD)
+          git fetch --no-tags "$upstream" "refs/tags/$tag"
+          target=$(git rev-parse 'FETCH_HEAD^{commit}')
+          if git merge-base --is-ancestor "$target" "$base"; then target=$base; fi
+          git merge-base --is-ancestor "$base" "$target"
+          git config user.name github-actions
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git rebase --onto "$target" "$base"
+          # Verify the resulting tree even if the upstream release predates the local base.
+          git merge-base --is-ancestor "$target" HEAD
+          mkdir "$RUNNER_TEMP/personal-source"
+          dest="$RUNNER_TEMP/personal-source"
+          git diff --binary --no-renames "$ref" HEAD > "$dest/rebase.patch"
+          git rev-parse 'HEAD^{tree}' > "$dest/tree"
+          printf 'Fork %s\nUpstream %s\nTree %s\nDesktop %s\n' "$ref" "$target" "$(cat "$dest/tree")" "$DESKTOP" > "$dest/source.txt"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]] && gh release download -R "$GITHUB_REPOSITORY" -p source.txt -D "$RUNNER_TEMP" && cmp -s "$dest/source.txt" "$RUNNER_TEMP/source.txt"; then
+            echo "Already published this source."
+            exit 0
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "desktop=$DESKTOP" >> "$GITHUB_OUTPUT"
+          echo "version=0.2.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+      - if: steps.source.outputs.ref
+        uses: ./.github/actions/setup-ci-deps
+      - if: steps.source.outputs.ref
+        run: |
+          cp .env.example .env
+          node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
+          vp run check:changed "$(awk '/^Upstream / {print $2}' "$RUNNER_TEMP/personal-source/source.txt")"
+          git diff --exit-code HEAD
+      - if: steps.source.outputs.ref
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: personal-source
+          path: ${{ runner.temp }}/personal-source/
+          if-no-files-found: error
+
+  build:
+    needs: verify
+    if: needs.verify.outputs.ref != ''
+    uses: ./.github/workflows/personal-build.yml
+    with:
+      ref: ${{ needs.verify.outputs.ref }}
+      version: ${{ needs.verify.outputs.version }}
+      desktop: ${{ needs.verify.outputs.desktop == 'true' }}
+    secrets: inherit
+
+  assemble:
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      REF: ${{ needs.verify.outputs.ref }}
+      DESKTOP: ${{ needs.verify.outputs.desktop }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: personal-dist-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: personal-source
+          path: source
+      - name: Verify assets and assemble the feed
+        run: |
+          set -euo pipefail
+          cd dist
+          test -s "t3-$VERSION-linux-x64.tar.gz"
+          printf 'version: %s\n' "$VERSION" > latest-linux.yml
+          if [[ "$DESKTOP" == true ]]; then
+            test -s "t3-$VERSION-darwin-arm64.tar.gz"
+            test -s "t3-$VERSION-win32-x64.zip"
+            for manifest in latest.yml latest-mac.yml; do
+              grep -Fx "version: $VERSION" "$manifest"
+            done
+            ls *.exe *.dmg *.zip
+          fi
+          cp ../source/{source.txt,rebase.patch} .
+          shopt -s nullglob
+          sha256sum t3-*.tar.gz t3-*.zip > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: personal-release
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: [verify, assemble]
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: personal-release
+          path: dist
+      - name: Publish the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          REF: ${{ needs.verify.outputs.ref }}
+          DESKTOP: ${{ needs.verify.outputs.desktop }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum --check SHA256SUMS
+          test "$(gh api "repos/$GH_REPO/branches/personal%2Freleases" --jq .commit.sha)" = "$REF"
+          previous=$(gh api "repos/$GH_REPO/releases" --jq '[.[] | select(.draft == false and .prerelease == false) | .tag_name] | .[0] // ""')
+          if [[ -n "$previous" ]]; then
+            [[ "$previous" =~ ^v0[.]2[.]([0-9]+)$ ]]
+            (( BASH_REMATCH[1] < GITHUB_RUN_NUMBER ))
+            if [[ "$DESKTOP" == false ]]; then
+              gh api "repos/$GH_REPO/releases/tags/$previous" --jq '.assets[].name' > ../previous-assets
+              if grep -Fxq latest-mac.yml ../previous-assets; then
+                echo "::error::Refusing to replace the desktop feed with a server-only release"
+                exit 1
+              fi
+            fi
+          fi
+          gh release create "v$VERSION" --draft --target "$REF" --title "Personal T3 $VERSION" --notes-file source.txt ./*
+          gh release edit "v$VERSION" --draft=false --latest
