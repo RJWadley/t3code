@@ -50,6 +50,7 @@ import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
+import { isPersonalUpdateConfig, isPersonalUpdatePlatform } from "./personalUpdate.ts";
 import {
   normalizeDesktopUpdateReleaseNotes,
   releaseNotesOfOfferedVersion,
@@ -557,6 +558,11 @@ export const make = Effect.gen(function* () {
     appUpdateYmlConfig,
     (feed) => feed.provider === "github" && feed.owner === "pingdotgg" && feed.repo === "t3code",
   );
+  // Personal Windows and macOS builds install through PersonalElectronUpdater, not electron-updater.
+  const personalUpdater =
+    isPersonalUpdatePlatform(environment.platform) &&
+    environment.isPackaged &&
+    Option.exists(appUpdateYmlConfig, isPersonalUpdateConfig);
   // AUR also unpacks AppImages. Leave system-owned copies to their package manager.
   const userId = yield* HostProcess.UserId;
   const manualInstall =
@@ -1230,7 +1236,8 @@ export const make = Effect.gen(function* () {
             yield* handleUpdaterError(preparation.error.value);
             return { accepted: true, completed: false, failed: true };
           }
-          if (environment.platform === "darwin") yield* keepMacAppName;
+          // Squirrel.Mac is not involved in a personal install, so it has no state to rewrite.
+          if (environment.platform === "darwin" && !personalUpdater) yield* keepMacAppName;
           yield* electronUpdater.quitAndInstall({
             isSilent: true,
             isForceRunAfter: true,
