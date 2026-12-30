@@ -1680,6 +1680,78 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("declines a context reminder while the final answer is being written", () =>
+    Effect.gen(function* () {
+      const betweenMessages = yield* Deferred.make<void>();
+      const answerStarted = yield* Deferred.make<void>();
+      const startAnswer = yield* Deferred.make<void>();
+      const finish = yield* Deferred.make<void>();
+      const { harness, thread, controller } = yield* openCodexHarness({
+        scenario: "steer-declined-during-answer",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              const message = (phase: "started" | "completed", id: string, text: string) =>
+                controller.emitItem({
+                  phase,
+                  threadId,
+                  turnId,
+                  item: {
+                    type: "agentMessage",
+                    id,
+                    text,
+                    phase: id === "note" ? "commentary" : "final_answer",
+                    memoryCitation: null,
+                  },
+                });
+              // Commentary between tools, then the answer, whose text has not reached the server.
+              yield* message("started", "note", "");
+              yield* message("completed", "note", "Checking the sources");
+              yield* Deferred.succeed(betweenMessages, undefined);
+              yield* Deferred.await(startAnswer);
+              yield* message("started", "answer", "");
+              yield* Deferred.succeed(answerStarted, undefined);
+              yield* Deferred.await(finish);
+              yield* message("completed", "answer", "Google Messages implements");
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+        },
+      });
+      const turn = yield* thread.startTurn("Work.");
+      yield* Deferred.await(betweenMessages);
+      const reminder = (text: string) =>
+        turn.steer(text, { declineDuringAnswer: true }).pipe(Effect.result);
+      const steers = () =>
+        controller.requests().filter((request) => request.method === "turn/steer").length;
+
+      // The orchestrator asks this before it commits a reminder, so a refusal leaves no notice.
+      const writing = () => harness.session.writingAnswer!(thread.currentProviderThread());
+      assert.isFalse(yield* writing());
+
+      // Between messages a reminder goes through.
+      assert.equal((yield* reminder("between"))._tag, "Success");
+      assert.equal(steers(), 1);
+
+      // While the answer is being written it is declined, and Codex never sees it.
+      yield* Deferred.succeed(startAnswer, undefined);
+      yield* Deferred.await(answerStarted);
+      assert.isTrue(yield* writing());
+      const declined = yield* reminder("during");
+      assert.equal(
+        declined._tag === "Failure" ? declined.failure._tag : declined._tag,
+        "ProviderAdapterSteerDeclinedError",
+      );
+      assert.equal(steers(), 1);
+      // A steer that is not a reminder is never declined: users steer whenever they like.
+      assert.equal((yield* turn.steer("user steer").pipe(Effect.result))._tag, "Success");
+      assert.equal(steers(), 2);
+
+      yield* Deferred.succeed(finish, undefined);
+      yield* turn.awaitTerminal();
+      assert.isFalse(yield* writing());
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("a skill named only in quoted assistant text does not stop a steer", () =>
     Effect.gen(function* () {
       const release = yield* Deferred.make<void>();

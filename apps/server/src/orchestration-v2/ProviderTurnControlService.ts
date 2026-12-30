@@ -1,6 +1,7 @@
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
+  EventId,
   MessageId,
   ProviderSessionId,
   ProviderThreadId,
@@ -11,7 +12,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
-import type * as DateTime from "effect/DateTime";
+import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -19,11 +20,16 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
 import { markMovesTold, readUntoldMoves, withCaptainNote, withUntoldMoves } from "./captain.ts";
-import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
+import {
+  isContextMilestoneNotice,
+  isLaunchCompletion,
+  withMessageReferences,
+} from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
@@ -117,6 +123,42 @@ export const layer: Layer.Layer<
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
+
+    // A reminder is committed before the provider can refuse it. Say it was not delivered rather
+    // than leave a notice claiming it was.
+    const markContextNoticeDropped = Effect.fn(
+      "ProviderTurnControlService.markContextNoticeDropped",
+    )(
+      function* (threadId: ThreadId, messageId: MessageId) {
+        const item = yield* projections.getTurnItem({
+          threadId,
+          itemId: IdAllocator.derive.userTurnItem({ messageId }),
+        });
+        if (item?.type !== "notification" || item.status === "cancelled") return;
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`event:context-notice-dropped:${messageId}`),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...item,
+                status: "cancelled",
+                outcome: "cancelled",
+                summary: "Context reminder not delivered",
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+      },
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not mark a dropped context reminder", { cause }),
+      ),
+    );
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
 
@@ -462,6 +504,7 @@ export const layer: Layer.Layer<
                 : { modelSelection: input.modelSelection }),
               ...(appContext.length === 0 ? {} : { appContext }),
               ...(isLaunchCompletion(storedMessage) ? { requeuedIfUnread: true } : {}),
+              ...(isContextMilestoneNotice(storedMessage) ? { declineDuringAnswer: true } : {}),
               message: {
                 messageId: message.id,
                 text: captainText,
@@ -508,6 +551,13 @@ export const layer: Layer.Layer<
                     cause,
                   });
                 }),
+              ),
+              Effect.tapError((error) =>
+                isProviderTurnControlError(error) &&
+                (error.steerDeclined === true || error.turnCompleted === true) &&
+                isContextMilestoneNotice(storedMessage)
+                  ? markContextNoticeDropped(input.threadId, storedMessage.id)
+                  : Effect.void,
               ),
             );
           if (untoldMoves.length === 0) return;

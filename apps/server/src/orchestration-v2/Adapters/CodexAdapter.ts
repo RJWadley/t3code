@@ -10714,6 +10714,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ),
             );
           },
+          writingAnswer: (providerThread) =>
+            Ref.get(activeTurns).pipe(
+              Effect.map((turns) =>
+                Array.from(turns.values()).some(
+                  (context) =>
+                    context.providerThread.id === providerThread.id &&
+                    context.finalAnswerItemIds.size > 0,
+                ),
+              ),
+            ),
           steerTurn: Effect.fn("CodexAdapter.steerTurn")(
             function* (turnInput) {
               const threadId = yield* getNativeThreadId(turnInput.providerThread);
@@ -10737,6 +10747,19 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 return yield* toProtocolError(
                   `Provider turn ${turnInput.providerTurnId} is not active and cannot be steered.`,
                 );
+              }
+
+              // turn/steer restarts the response in progress. The adapter alone knows a final answer
+              // has started, before any of its text reaches the server.
+              if (
+                turnInput.declineDuringAnswer === true &&
+                activeTurn.finalAnswerItemIds.size > 0
+              ) {
+                return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                  driver: CODEX_PROVIDER,
+                  providerThreadId: turnInput.providerThread.id,
+                  providerTurnId: turnInput.providerTurnId,
+                });
               }
 
               // Codex loads skills only from turn/start; turn/steer ignores even a typed skill item.

@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 
 import * as ContextMilestoneService from "../src/orchestration-v2/ContextMilestoneService.ts";
@@ -292,6 +293,183 @@ describe("Spec: Context milestone reminders", () => {
       reminded(child),
       reminded(parent),
       Story.emit(Provider.turnCompleted(parent)),
+    );
+  });
+
+  describe("while the model is writing", () => {
+    // A steer restarts the response in progress, which cut off a Codex final answer mid-sentence.
+    // `paragraph` streaming commits text as it is written; the server's default `turn` mode
+    // commits none, so the Codex adapter's own check (CodexAdapter.test.ts) is what covers it.
+    const streamed = Story.make({
+      name: "context-milestones-writing",
+      settings: { contextMilestoneRemindersEnabled: true },
+      responseStreamingMode: "paragraph",
+      serverWorkers,
+    });
+    const message = (
+      id: string,
+      state: { readonly streaming: boolean; readonly phase: "commentary" | "final_answer" },
+    ) => {
+      const item = Provider.turnItem(worker, {
+        type: "assistant_message",
+        id,
+        messageId: MessageId.make(`message:${id}`),
+        status: state.streaming ? "running" : "completed",
+        streaming: state.streaming,
+        phase: state.phase,
+        text: "Google Messages implements",
+        attachments: [],
+      });
+      // Streaming text is coalesced on the clock, so the step advances it instead of awaiting.
+      return [
+        Story.emit({
+          ...item,
+          build: (turn, ctx) =>
+            Effect.map(item.build(turn, ctx), ({ ingested: _ingested, ...built }) => built),
+        }),
+        Story.advance("10 seconds"),
+      ];
+    };
+    const noSteerOrNewTurn = Story.projection(worker, (projection) => {
+      assert.lengthOf(projection.runs, 1);
+    });
+
+    it.effect("never steers into a final answer being written, nor after it, nor queues one", () =>
+      streamed(
+        Story.runningTurn(worker, "research it"),
+        message("final", { streaming: true, phase: "final_answer" }),
+        // The usage reading that crosses 70% arrives while the answer streams.
+        reading(720_000),
+        sentReminders(0),
+        noSteerOrNewTurn,
+        message("final", { streaming: false, phase: "final_answer" }),
+        reading(730_000),
+        sentReminders(0),
+        Story.emit(Provider.turnCompleted(worker)),
+        // The turn ended with no queued stale nudge and no new turn.
+        Story.runs(worker, ["completed"]),
+        sentReminders(0),
+      ),
+    );
+
+    it.effect("refuses a reminder sent while the final answer streams: the send-time race", () =>
+      streamed(
+        Story.runningTurn(worker, "research it"),
+        message("final", { streaming: true, phase: "final_answer" }),
+        Story.when(Thread.contextReminder(worker)),
+        Story.rejected("OrchestratorDispatchError", /only joins the live turn/),
+        noSteerOrNewTurn,
+        sentReminders(0),
+        Story.emit(Provider.turnCompleted(worker)),
+        Story.runs(worker, ["completed"]),
+      ),
+    );
+
+    it.effect("waits out a commentary message, then delivers once, between messages", () =>
+      streamed(
+        Story.runningTurn(worker, "research it"),
+        message("commentary", { streaming: true, phase: "commentary" }),
+        reading(720_000),
+        sentReminders(0),
+        // The message finishes and the model goes back to work: the next reading delivers it.
+        message("commentary", { streaming: false, phase: "commentary" }),
+        reading(730_000),
+        reminder(73, "730,000"),
+        delivered,
+        sentReminders(1),
+        reading(740_000),
+        sentReminders(1),
+        Story.emit(Provider.turnCompleted(worker)),
+        Story.runs(worker, ["completed"]),
+      ),
+    );
+
+    it.effect("still delivers a user's steer into a final answer being written", () =>
+      streamed(
+        Story.runningTurn(worker, "research it"),
+        message("final", { streaming: true, phase: "final_answer" }),
+        Story.when(Thread.steer(worker, "also check the Wear flags")),
+        Story.call(Provider.steerTurn, { threadId: worker, text: "also check the Wear flags" }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.steerUpdated(worker, { status: "completed" })),
+        Story.emit(Provider.turnCompleted(worker)),
+        Story.runs(worker, ["completed"]),
+      ),
+    );
+  });
+
+  describe("when only the adapter knows an answer is being written (turn mode)", () => {
+    // The default `turn` streaming mode commits no answer text, so the server's own look finds
+    // nothing; only the adapter's live state can hold a reminder back.
+    const notices = (count: number) =>
+      Story.projection(worker, (projection) => {
+        assert.lengthOf(
+          projection.turnItems.filter((item) => item.type === "notification"),
+          count,
+        );
+      });
+
+    it.effect("refuses before committing anything, then delivers once when the answer ends", () =>
+      story(
+        Story.runningTurn(worker, "research it"),
+        Story.emit(Provider.answerWriting(worker, true)),
+        reading(960_000),
+        // No notice, no steer, no queued turn: the refusal happens before anything is stored.
+        sentReminders(0),
+        notices(0),
+        Story.projection(worker, (projection) => {
+          assert.lengthOf(projection.runs, 1);
+        }),
+        Story.emit(Provider.answerWriting(worker, false)),
+        Story.advance("30 seconds"),
+        reading(970_000),
+        reminder(97, "970,000"),
+        delivered,
+        sentReminders(1),
+        notices(1),
+        reading(980_000),
+        sentReminders(1),
+        Story.emit(Provider.turnCompleted(worker)),
+        Story.runs(worker, ["completed"]),
+      ),
+    );
+
+    it.effect("a decline after the check says so instead of claiming delivery", () =>
+      story(
+        Story.runningTurn(worker, "research it"),
+        // The answer starts after the check passed and before the provider takes the steer.
+        Story.when(Thread.contextReminder(worker)),
+        Story.call(Provider.steerTurn, { threadId: worker, text: /^\[context-monitor\]/ }),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        Story.projection(worker, (projection) => {
+          const [notice, ...others] = projection.turnItems.filter(
+            (item) => item.type === "notification",
+          );
+          assert.lengthOf(others, 0);
+          assert.strictEqual(notice?.status, "cancelled");
+          assert.strictEqual(
+            notice?.type === "notification" ? notice.summary : undefined,
+            "Context reminder not delivered",
+          );
+          // Dropped, not sent again as a turn of its own.
+          assert.lengthOf(projection.runs, 1);
+        }),
+        Story.emit(Provider.turnCompleted(worker)),
+        Story.runs(worker, ["completed"]),
+      ),
+    );
+
+    it.effect("never holds back a user's steer", () =>
+      story(
+        Story.runningTurn(worker, "research it"),
+        Story.emit(Provider.answerWriting(worker, true)),
+        Story.when(Thread.steer(worker, "also check the Wear flags")),
+        Story.call(Provider.steerTurn, { threadId: worker, text: "also check the Wear flags" }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.steerUpdated(worker, { status: "completed" })),
+        Story.emit(Provider.turnCompleted(worker)),
+        Story.runs(worker, ["completed"]),
+      ),
     );
   });
 

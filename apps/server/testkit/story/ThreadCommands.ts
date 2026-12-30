@@ -240,6 +240,44 @@ export const Thread = {
       ),
   }),
 
+  /** The server's context reminder for the thread's active run, as the milestone service sends it. */
+  contextReminder: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "context reminder",
+    threadId,
+    build: Effect.fn("Story.Thread.contextReminder")(function* (ctx, tid) {
+      const runId = yield* orFail(
+        activeRunId(yield* projectionOf(ctx.orchestrator, tid)),
+        `Thread.contextReminder: ${tid} has no run`,
+      );
+      return dispatchMessage(
+        ctx,
+        tid,
+        "context-reminder",
+        "[context-monitor] Context is at 70% of the context budget.",
+        { type: "queue_after_active" },
+        {
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: {
+              kind: "system",
+              contextMilestone: {
+                tier: 70,
+                percent: 70,
+                usedTokens: 700_000,
+                budgetTokens: 1_000_000,
+              },
+            },
+            sourceRunId: runId,
+            outcome: "updated",
+            summary: "Context at 70% of budget",
+          },
+        },
+      );
+    }),
+  }),
+
   steer: (threadId: ThreadId, text: string, options: SendOptions = {}): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `steer ${quote(text)}`,

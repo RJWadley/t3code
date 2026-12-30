@@ -54,6 +54,32 @@ export function contextBudget(
   return maximum;
 }
 
+/**
+ * Whether a steer would cut off text the model is writing: its latest assistant message is still
+ * streaming, or is a finished final answer, so the turn is about to end. A steer interrupts the
+ * model's current response and restarts it, so a reminder must wait for work between messages.
+ */
+export function modelIsAnswering(
+  messages: ReadonlyArray<{
+    readonly ordinal: number;
+    readonly streaming: boolean;
+    readonly status: string;
+    readonly phase?: string | undefined;
+  }>,
+): boolean {
+  const latest = messages.reduce<(typeof messages)[number] | undefined>(
+    (found, message) => (found === undefined || message.ordinal > found.ordinal ? message : found),
+    undefined,
+  );
+  return (
+    latest !== undefined &&
+    (latest.streaming ||
+      latest.status === "pending" ||
+      latest.status === "running" ||
+      latest.phase === "final_answer")
+  );
+}
+
 /** The highest crossed milestone, or 0. */
 export function contextTier(used: number, budget: number): number {
   return CONTEXT_MILESTONES.findLast((percent) => used >= (budget * percent) / 100) ?? 0;

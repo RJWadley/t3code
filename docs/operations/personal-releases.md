@@ -42,7 +42,7 @@ The phone needs neither Tailscale nor a public feed. **Update everything** updat
 
 ## Context reminders
 
-The server can remind a running agent at 50, 70, 85 and 95% of its context budget (`contextMilestoneRemindersEnabled`, off by default). It sends the highest crossed milestone once, into the live turn only, and remembers what it sent across restarts. The `contextMilestoneRemindersEnabled` setting applies without a restart.
+The server can remind a running agent at 50, 70, 85 and 95% of its context budget (`contextMilestoneRemindersEnabled`, off by default). It sends the highest crossed milestone once, into the live turn only and never while the model is writing its answer, and remembers what it sent across restarts. The `contextMilestoneRemindersEnabled` setting applies without a restart.
 
 The built-in reminders and an external reminder service share no state, so running both sends every reminder twice. Cut over in this order: stop the external service from sending context reminders, then turn the setting on. A thread already past a milestone at that moment gets one repeat of its current milestone, because the new state starts empty. Turning the setting off again stops the built-in reminders at once.
 

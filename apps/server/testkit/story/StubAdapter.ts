@@ -78,6 +78,8 @@ export interface StubTurn {
   readonly previous: StubTurn | undefined;
   readonly carriedSteerMessageIds: ReadonlyArray<MessageId>;
   readonly contextDeferred?: true;
+  /** Whether the model is writing its answer, as the adapter alone knows; stories set it. */
+  readonly writing: { current: boolean };
 }
 
 const capabilitiesOf = (config: StoryProviderConfig): OrchestrationV2ProviderCapabilities => ({
@@ -173,6 +175,7 @@ export const make = (input: {
           runOrdinal: turn.runOrdinal,
           startedAt,
           session: events,
+          writing: { current: false },
           carriedSteerMessageIds:
             "message" in turn ? (turn.message.carriedSteerMessageIds ?? []) : [],
           ...(contextDeferred ? { contextDeferred: true } : {}),
@@ -195,6 +198,12 @@ export const make = (input: {
         supportsRestartSteerReceipts: () => driver === "codex",
         reportsSteerAcceptance: input.config.reportsSteerAcceptance === true,
         reportsLaunchNoticeReads: input.config.reportsLaunchNoticeReads === true,
+        writingAnswer: (providerThread) =>
+          Effect.sync(
+            () =>
+              providerThread.appThreadId !== null &&
+              turns.get(providerThread.appThreadId)?.writing.current === true,
+          ),
         ...(input.config.backgroundTasksEndWithProcess === true
           ? { backgroundTasksEndWithProcess: true as const }
           : {}),

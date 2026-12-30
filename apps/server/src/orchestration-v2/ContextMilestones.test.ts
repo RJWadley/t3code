@@ -5,6 +5,7 @@ import {
   contextReminderText,
   contextTier,
   decideContextMilestone,
+  modelIsAnswering,
   readingKey,
   type ContextMilestoneState,
 } from "./ContextMilestones.ts";
@@ -127,5 +128,40 @@ describe("decideContextMilestone", () => {
     expect(near.state.highWater).toBe(720_000);
     const far = decideContextMilestone(state, observe(741_000));
     expect(far.state.highWater).toBe(741_000);
+  });
+});
+
+describe("modelIsAnswering", () => {
+  const message = (
+    ordinal: number,
+    over: Partial<Parameters<typeof modelIsAnswering>[0][number]> = {},
+  ) => ({
+    ordinal,
+    streaming: false,
+    status: "completed",
+    ...over,
+  });
+
+  it("is true for a message still streaming or running, or a finished final answer", () => {
+    expect(modelIsAnswering([message(2, { streaming: true, status: "running" })])).toBe(true);
+    expect(modelIsAnswering([message(2, { status: "pending" })])).toBe(true);
+    expect(modelIsAnswering([message(2, { phase: "final_answer" })])).toBe(true);
+  });
+
+  it("is false between messages and for commentary or untagged text that has finished", () => {
+    expect(modelIsAnswering([])).toBe(false);
+    expect(modelIsAnswering([message(1), message(2, { phase: "commentary" })])).toBe(false);
+  });
+
+  it("only the latest message counts, so an older stuck one never blocks the run", () => {
+    expect(modelIsAnswering([message(1, { streaming: true, status: "running" }), message(2)])).toBe(
+      false,
+    );
+    expect(
+      modelIsAnswering([
+        message(1, { phase: "final_answer" }),
+        message(2, { phase: "commentary" }),
+      ]),
+    ).toBe(false);
   });
 });

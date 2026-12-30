@@ -229,6 +229,7 @@ import {
   restartContinuationBlockReason,
   runOutcome,
 } from "./RestartBackgroundNote.ts";
+import { modelIsAnswering } from "./ContextMilestones.ts";
 import {
   isBufferedProviderNotification,
   isContextMilestoneNotice,
@@ -10311,6 +10312,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const activeMessage = projection.messages.find(
         (message) => message.id === active?.userMessageId,
       );
+      // A steer restarts the model's response, so a reminder never lands on one being written.
+      // Read under the lock: the usage that triggered it can be many seconds old.
+      const answering =
+        contextNotice && active !== undefined
+          ? modelIsAnswering(
+              (yield* projectionStore
+                .getThreadRecords(command.threadId, ["turnItems"], {
+                  turnItemRunIds: [active.id],
+                  turnItemTypes: ["assistant_message"],
+                })
+                .pipe(mapDispatchError(command))).turnItems.flatMap((item) =>
+                item.type === "assistant_message" ? [item] : [],
+              ),
+            )
+          : false;
       if (
         active !== undefined &&
         activeTurn !== undefined &&
@@ -10319,6 +10335,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // The reminder quotes one run's usage and waits for no question to be answered.
         (!contextNotice ||
           (active.id === command.notification?.sourceRunId &&
+            !answering &&
             !projection.runtimeRequests.some((request) => request.status === "pending"))) &&
         (!launchNotice ||
           unattendedSteerAllowed(
@@ -10340,6 +10357,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (!launchNotice ||
             session.value.reportsSteerAcceptance ||
             session.value.reportsLaunchNoticeReads) &&
+          // Decided before anything is committed, so a refused reminder leaves no notice behind.
+          // Only the adapter sees an answer whose text the server has not stored yet.
+          (!contextNotice ||
+            session.value.writingAnswer === undefined ||
+            !(yield* session.value.writingAnswer(providerThread))) &&
           !(yield* stopReachedRun(command, command.threadId, active.id))
         ) {
           dispatchMode = { type: "steer_active", targetRunId: active.id };

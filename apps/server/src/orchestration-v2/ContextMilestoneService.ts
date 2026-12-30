@@ -14,6 +14,7 @@ import {
   contextBudget,
   contextReminderText,
   decideContextMilestone,
+  modelIsAnswering,
   readingKey,
   REMINDER_RETRY_MS,
   STATE_FORGET_MS,
@@ -190,6 +191,19 @@ export const make = Effect.gen(function* () {
       yield* save(threadId, decision.state);
     }
     if (decision.type !== "remind") return;
+
+    // Not a refusal: wait for the message to end and try again on the next usage reading. The
+    // check under the thread lock decides the race that remains after this read.
+    const writing = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+      turnItemRunIds: [run.id],
+      turnItemTypes: ["assistant_message"],
+    });
+    if (
+      modelIsAnswering(
+        writing.turnItems.flatMap((item) => (item.type === "assistant_message" ? [item] : [])),
+      )
+    )
+      return;
 
     const { state, tier, percent } = decision;
     // Replays of one id are one reminder, so a crash between send and save never repeats it.

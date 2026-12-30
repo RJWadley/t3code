@@ -229,6 +229,15 @@ export const ProviderEvents = {
       });
     }),
 
+  /** The model starts or stops writing its answer, as the adapter sees it before the server does. */
+  answerWriting: (threadId: ThreadId, writing: boolean) =>
+    builder(threadId, `answer ${writing ? "starts" : "ends"}`, (turn) =>
+      Effect.sync(() => {
+        turn.writing.current = writing;
+        return { events: [] };
+      }),
+    ),
+
   turnCompletedSnapshot: (threadId: ThreadId) =>
     builder(
       threadId,

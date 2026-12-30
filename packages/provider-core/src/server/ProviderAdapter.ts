@@ -758,6 +758,12 @@ export interface ProviderAdapterSteerInput {
    * that could not be submitted as `cancelled`, and tell nobody to resend one dropped unread.
    */
   readonly requeuedIfUnread?: boolean;
+  /**
+   * A steer that must not restart a response in progress. An adapter whose steer interrupts the
+   * model's current response declines it with `ProviderAdapterSteerDeclinedError` while the final
+   * answer is being written; the caller drops it rather than sending it as a new turn.
+   */
+  readonly declineDuringAnswer?: boolean;
 }
 
 export interface ProviderAdapterInterruptInput {
@@ -951,6 +957,14 @@ export interface ProviderAdapterSessionRuntime {
   readonly backgroundTaskProbeAfterStop?: (
     providerThread: OrchestrationV2ProviderThread,
   ) => Effect.Effect<(nativeTaskId: string) => boolean>;
+  /**
+   * Whether the model is writing its final answer, from the adapter's own live state. Text the
+   * server has not committed yet still counts. Set it only if a steer restarts the response in
+   * progress; the orchestrator then sends no context reminder while this holds.
+   */
+  readonly writingAnswer?: (
+    providerThread: OrchestrationV2ProviderThread,
+  ) => Effect.Effect<boolean>;
   /** Work ended but its wake turn has not started; the stored roster still lists it as running. */
   readonly owesBackgroundWake?: (
     providerThread: OrchestrationV2ProviderThread,
