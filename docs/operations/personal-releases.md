@@ -1,34 +1,32 @@
-# Personal T3 releases
+# Personal updates over Tailscale
 
-The fork builds from `RJWadley/t3code` on `main`. Keep each feature in a separate commit. Pushes build a candidate. Scheduled runs check for a new upstream nightly at 10:37 UTC and skip unchanged source. The runner replays the fork commits in a temporary checkout. A conflict stops the release and leaves the last published version in place.
+GitHub hosts the fork's source. WSL builds and signs releases locally. The GitHub personal release workflow and its draft signer should stay disabled in this setup.
 
-The tag points to the fork commit. Apply the release's `rebase.patch` there with `git apply --index --allow-empty` and compare `git write-tree` with the Tree entry in `source.txt` to reproduce the tested source. Release notes include the upstream commit. Version numbers use `0.2.<workflow run number>`. Android version codes use 1000 plus that run number.
+## WSL
 
-## Build and publish
+Keep the checkout at `~/Projects/t3code-personal` with the fork as origin and the original repository as upstream. Store `T3_PERSONAL_FEED_URL=https://<machine>.<tailnet>.ts.net:8443/` in `~/.local/share/t3-personal/feed.env` with your actual host. Use Tailscale Serve for the feed directory only. Leave signing keys, staging files and logs outside that directory.
 
-Set the GitHub repository variable `PERSONAL_DESKTOP=true` for all three servers, both desktop apps and the personal arm64 APK. With the variable off, only the Linux server builds and publication is skipped. Windows builds without Authenticode and Mac uses ad hoc signing unless the corresponding commercial signing credentials are configured.
+The build needs the pinned Node runtime in Vite+, Chromium for the browser tests, the Android SDK and JDK under `~/.cache/t3-personal-android/tools`, and the PC toolchain below. The local signing material must match the pinned public key and APK certificate in `sign_release.py`.
 
-1. Push to main for a dry run. Check the **Personal release** workflow. On the signing host, run `python3 scripts/personal-release/sign_release.py --verify-run RUN_ID` to test signing without uploading anything.
-2. For the first draft, run **Actions → Personal release → Run workflow** on main with **Publish** selected. GitHub checks the platform builds, stages a draft and retains the Android build as an Actions artifact for 14 days.
-3. The WSL signer checks the successful run against main, signs the APK with the existing Android key, verifies its certificate, checks the draft's GitHub asset digests against the build manifest and signs the final SHA256SUMS with Ed25519. It publishes only after rechecking the uploaded assets and source. The GitHub Release and all files attached to it become public.
-4. Set `PERSONAL_AUTO_RELEASE=true` to let scheduled runs create drafts. Keep the WSL timer enabled for automatic publication. If WSL is offline longer than the artifact retention period, run a fresh build.
+### PC build
 
-## Signing host
+`scripts/personal-release/build-pc.sh <version> <absolute-output-dir>` runs in a disposable checkout that has its dependencies and a root `.env` copied from `.env.example`. It needs `T3_PERSONAL_FEED_URL` in the environment. It replaces the GitHub feed URL in `cliRelease.ts` and `personalUpdate.ts` before compiling and fails if either file or any shipped archive still has it. Never run it in your working copy, because it edits tracked files. `pc/prepare-workdir.sh <sha> <dir>` makes such a checkout.
 
-Use the existing WSL user account with authenticated GitHub CLI, Python 3.11 or newer, OpenSSL 3, and the JDK and Android SDK under `~/.cache/t3-personal-android/tools`. The signer uses build-tools 37.0.0. Protect and back up `~/.local/state/t3-personal-android` privately. It holds the Android keystore, signing.properties and release-ed25519.pem. The installed APK and desktop updater rely on the corresponding keys. Keep the signer installed separately from the moving checkout. Review changes before replacing that copy.
+It writes the Linux server, the Windows server, the Windows app zip, the installer and blockmap, and `latest.yml` and `latest-linux.yml`. It then tests the archives: the Linux smoke test, and the repo's Windows artifact check and server smoke test run with the Windows Node over WSL interop.
 
-```sh
-install -d "$HOME/.local/share/t3-personal/bin" "$HOME/.config/systemd/user"
-install -m 600 scripts/personal-release/sign_release.py "$HOME/.local/share/t3-personal/bin/"
-install -m 644 scripts/personal-release/t3-personal-sign.* "$HOME/.config/systemd/user/"
-systemctl --user daemon-reload
-systemctl --user enable --now t3-personal-sign.timer
-```
+- **Toolchain:** it puts the Node version from `engines.node` in the Vite+ runtime first on `PATH`. `patchelf` comes from a one-off uv venv under `~/.cache/t3-personal-build/tools`. Nothing is installed globally.
+- **Resource monitors:** it reuses the newest one installed under `~/.t3/runtime/versions` and `/mnt/c/Users/*/.t3/runtime/versions`, and keeps a copy in `~/.cache/t3-personal-build/resource-monitor` for when old runtimes are pruned. Override with `T3_PC_RM_LINUX` and `T3_PC_RM_WIN`. Nothing compiles Rust.
+- **WSL interop:** Windows `.exe` files must run from WSL. The script checks this first and falls back to the newest live `/run/WSL/*_interop` socket.
+- **Staging path:** the build stages under `/tmp/t3-personal-stage`. A path segment that starts with a dot makes electron-builder pack no native files into `server.asar`, so the script refuses such a path.
 
-Check `journalctl --user -u t3-personal-sign.service` for errors. The timer checks every 15 minutes. To pause, disable the timer with `systemctl --user disable --now t3-personal-sign.timer` and remove the GitHub variable `PERSONAL_AUTO_RELEASE`. A draft may still be pending, so check Releases before resuming.
+Run `bash scripts/personal-release/install-timers.sh` to schedule the build for 03:30 local time and the Mac transfer every 15 minutes. Inspect the jobs with `journalctl --user -u t3-personal-nightly -u t3-personal-pull-mac`. To run the nightly job now, use `systemctl --user start t3-personal-nightly`.
 
-## Installed copies
+The nightly job checks fork main and the latest upstream nightly in a temporary clone. It skips unchanged revisions. A rebase conflict or failed build leaves the previous build available. Resolve conflicts on the fork before retrying. The source description and binary patch let the Mac reproduce the same Git tree. Each release uses a new 0.2.N version and Android version code 1000 + N.
 
-Use the stable channel. Install the first updater-capable builds once. The feed lives at `https://github.com/RJWadley/t3code/releases/latest/download/`. Windows uses the extracted personal zip in a user-writable folder. Mac uses the arm64 zip under the user's Applications directory. Desktop updates verify the detached manifest signature and asset hash before staging a replacement. Keep the previous build for rollback. The servers run independently of the clients.
+## Mac
 
-On Android, **Update everything** checks servers and providers first and then offers the signed APK through the system installer. The user confirms the installation. The APK contains JavaScript and native changes together. Expo OTA is disabled for this package.
+On the Mac, set the same feed URL in the environment and run `bash scripts/personal-release/mac/launchagent.sh install`. The agent verifies signed source metadata and builds locally. WSL retrieves completed artifacts over SSH using the host alias `robbie`, checks their hashes and signs a separate feed under `mac/`. A sleeping Mac can catch up later.
+
+## Clients
+
+Install a feed-aware build once on each device. Keep Tailscale connected when checking for updates and downloading files. Update Everything can then use the private feed. Android needs the original personal signing certificate and may prompt for permission to install an APK. T3 Connect handles access to the servers independently of the update feed.

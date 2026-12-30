@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Build in a disposable sparse clone. Never rebase the working checkout.
+set -euo pipefail
+root="$HOME/.local/share/t3-personal"
+export PATH="$root/bin:$HOME/.local/share/vite-plus/bin:$HOME/.local/share/pnpm/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+export CI=1
+export SSH_AUTH_SOCK="$HOME/.ssh/wsl2-ssh-agent.sock"
+source "$root/feed.env"
+export T3_PERSONAL_FEED_URL
+exec 9>"$root/build.lock"
+flock -n 9 || exit 0
+repo="$HOME/Projects/t3code-personal"
+scripts="$repo/scripts/personal-release"
+# shellcheck source=pc/toolchain.sh
+source "$scripts/pc/toolchain.sh"
+last=100
+if [[ -f "$root/feed/source.txt" ]]; then
+  last=$(sed -n 's/^Version 0\.2\.//p' "$root/feed/source.txt")
+  [[ "$last" =~ ^[0-9]+$ ]]
+fi
+version="0.2.$((last+1))"
+if [[ -d "$root/stage/$version" ]]; then
+  exec python3 -B "$scripts/local_feed.py" "$version"
+fi
+ref=$(git -C "$repo" ls-remote origin refs/heads/main | cut -f1)
+upstream=$(git -C "$repo" remote get-url upstream)
+tag=$(git ls-remote --refs --tags "$upstream" 'v*-nightly.*' | awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$/ {print $2}' | sort -V | tail -1)
+[[ -n "$tag" && "$ref" =~ ^[0-9a-f]{40}$ ]]
+work=$(mktemp -d "$root/build.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+git clone --quiet --local --no-checkout "$repo" "$work/src"
+cd "$work/src"
+git remote set-url origin "$(git -C "$repo" remote get-url origin)"
+git fetch --no-tags origin main
+git sparse-checkout set --no-cone '/*' '!/.repos/'
+git checkout --detach "$ref"
+git fetch --no-tags "$upstream" main
+base=$(git merge-base HEAD FETCH_HEAD)
+git fetch --no-tags "$upstream" "$tag"
+target=$(git rev-parse 'FETCH_HEAD^{commit}')
+if git merge-base --is-ancestor "$target" "$base"; then target=$base; fi
+git merge-base --is-ancestor "$base" "$target"
+if grep -qx "Fork $ref" "$root/feed/source.txt" && grep -qx "Upstream $target" "$root/feed/source.txt"; then
+  echo "Already current"; exit 0
+fi
+git -c user.name=local-build -c user.email=local@localhost rebase --onto "$target" "$base"
+out="$work/output"
+mkdir -p "$out/pc" "$out/android"
+printf 'Fork %s\nUpstream %s\nTree %s\nVersion %s\n' "$ref" "$target" "$(git rev-parse 'HEAD^{tree}')" "$version" > "$out/source.txt"
+git diff --binary --no-renames "$ref" HEAD > "$out/rebase.patch"
+cp .env.example .env
+# The timer's environment is minimal: use the repo's pinned Node and Vite+ (which fetches the
+# pinned pnpm), not whatever pnpm is first on PATH, and fail now rather than after the Android
+# build if Windows executables cannot run.
+t3pc_setup_toolchain "$PWD"
+t3pc_require_wsl_interop
+vp install --frozen-lockfile
+vp run check:changed "$target"
+bash "$scripts/build-android.sh" "$version" "$out/android"
+git restore -- apps/mobile/src/features/updates/personal-apk.ts
+bash "$scripts/build-pc.sh" "$version" "$out/pc"
+mkdir -p "$root/stage"
+test ! -e "$root/stage/$version"
+mv "$out" "$root/stage/$version"
+python3 -B "$scripts/local_feed.py" "$version"
