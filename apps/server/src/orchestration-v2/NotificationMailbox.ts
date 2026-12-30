@@ -70,6 +70,17 @@ export function isLaunchCompletion(
   );
 }
 
+/** A context reminder is only worth sending into the live turn: it never starts or requeues one. */
+export function isContextMilestoneNotice(
+  message: Pick<OrchestrationV2ConversationMessage, "creationSource" | "notification">,
+) {
+  return (
+    message.creationSource === "server" &&
+    message.notification?.source.kind === "system" &&
+    message.notification.source.contextMilestone !== undefined
+  );
+}
+
 export function isLaunchNoticeItem(item: OrchestrationV2TurnItem) {
   return (
     item.type === "notification" &&

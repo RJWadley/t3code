@@ -179,6 +179,8 @@ const childProviderThreadId = (child: ThreadId) =>
   ProviderThreadId.make(`provider-thread:native:${child}`);
 const childSubagentId = (child: ThreadId) => NodeId.make(`node:native:${child}`);
 
+let usageReadings = 0;
+
 /** Native provider events for `Story.emit`, aimed at the latest turn of a thread. */
 export const ProviderEvents = {
   turnRunning: (threadId: ThreadId, usedTokens?: number) =>
@@ -188,6 +190,44 @@ export const ProviderEvents = {
         ingested: providerTurnIs(turn, "running"),
       }),
     ),
+
+  /** A running snapshot of the latest turn that reports usage against a window or threshold. */
+  turnUsage: (
+    threadId: ThreadId,
+    usage: {
+      readonly usedTokens: number;
+      readonly maxTokens?: number;
+      readonly autoCompactThreshold?: number;
+      /** Distinguishes two readings with the same tokens. */
+      readonly updatedAt?: string;
+    },
+  ) =>
+    builder(threadId, `turn usage ${usage.usedTokens}`, (turn) => {
+      const event = providerTurn(turn, "running", null, usage.usedTokens);
+      // Usage older than the stored reading is ignored, so each reading is a millisecond later.
+      usageReadings += 1;
+      const stamp = DateTime.formatIso(DateTime.addDuration(turn.startedAt, usageReadings));
+      return Effect.succeed({
+        events: [
+          {
+            ...event,
+            providerTurn: {
+              ...event.providerTurn,
+              tokenUsage: {
+                ...event.providerTurn.tokenUsage!,
+                updatedAt: stamp,
+                ...(usage.maxTokens === undefined ? {} : { maxTokens: usage.maxTokens }),
+                ...(usage.autoCompactThreshold === undefined
+                  ? {}
+                  : { autoCompactThreshold: usage.autoCompactThreshold }),
+                ...(usage.updatedAt === undefined ? {} : { updatedAt: usage.updatedAt }),
+              },
+            },
+          },
+        ],
+        // Held usage commits later (see `turnUsageCheckpoints`); a story advances the clock.
+      });
+    }),
 
   turnCompletedSnapshot: (threadId: ThreadId) =>
     builder(

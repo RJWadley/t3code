@@ -39,3 +39,9 @@ The phone needs neither Tailscale nor a public feed. **Update everything** updat
 - The app asks for a fresh signed link after servers have restarted, and replaces one that has expired. Android refuses an APK with another package, signer or an older versionCode, and the app reports it. Installation always waits for the user to confirm in Android's installer.
 - With no personal server connected, or none answering within 20 seconds, the app step is skipped without a problem and says the app was not checked. A later run, once a server is back, picks it up as with a Mac that was asleep. Servers and providers never wait for it. The desktop apps do not update the phone.
 - An installed build from before this feature has the old GitHub address and cannot update itself. Install the first build with this feature over wireless debugging.
+
+## Context reminders
+
+The server can remind a running agent at 50, 70, 85 and 95% of its context budget (`contextMilestoneRemindersEnabled`, off by default). It sends the highest crossed milestone once, into the live turn only, and remembers what it sent across restarts. The `contextMilestoneRemindersEnabled` setting applies without a restart.
+
+The built-in reminders and an external reminder service share no state, so running both sends every reminder twice. Cut over in this order: stop the external service from sending context reminders, then turn the setting on. A thread already past a milestone at that moment gets one repeat of its current milestone, because the new state starts empty. Turning the setting off again stops the built-in reminders at once.

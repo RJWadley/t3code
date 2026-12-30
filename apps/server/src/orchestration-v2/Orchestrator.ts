@@ -230,6 +230,7 @@ import {
 } from "./RestartBackgroundNote.ts";
 import {
   isBufferedProviderNotification,
+  isContextMilestoneNotice,
   isDelegatedResultItem,
   isLaunchCompletion,
   isUnreadSteer,
@@ -10235,6 +10236,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     // Deliver background results under the thread lock. Never interrupt or restart a turn for one.
     const noticeKind = command.notification?.source.kind;
+    const contextNotice = isContextMilestoneNotice(command);
     const goalNotice =
       command.creationSource === "server" &&
       (noticeKind === "command" ||
@@ -10252,7 +10254,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (id) =>
               projection.subagents.find((task) => task.id === id)?.completionWake === "always",
           )
-        : noticeKind === "delegated_task" || launchNotice || goalNotice)
+        : noticeKind === "delegated_task" || launchNotice || goalNotice || contextNotice)
     ) {
       const active = projection.runs.find((run) => run.status === "running");
       const providerThread = projection.providerThreads.find(
@@ -10269,6 +10271,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         activeTurn !== undefined &&
         providerThread?.providerSessionId != null &&
         (!goalNotice || providerThread.goal?.status === "active") &&
+        // The reminder quotes one run's usage and waits for no question to be answered.
+        (!contextNotice ||
+          (active.id === command.notification?.sourceRunId &&
+            !projection.runtimeRequests.some((request) => request.status === "pending"))) &&
         (!launchNotice ||
           unattendedSteerAllowed(
             projection,
@@ -10294,6 +10300,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           dispatchMode = { type: "steer_active", targetRunId: active.id };
         }
       }
+    }
+    // A reminder that cannot join its live turn is dropped; a queued one would wake the agent later.
+    if (contextNotice && dispatchMode.type !== "steer_active") {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "A context reminder only joins the live turn it is about.",
+      });
     }
     const notification =
       command.manualContinuationOfRunId === undefined

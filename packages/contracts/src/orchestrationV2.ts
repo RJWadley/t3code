@@ -1840,6 +1840,15 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
     Schema.Struct({
       kind: Schema.Literal("system"),
       launchedThreadId: Schema.optional(ThreadId),
+      /** A context budget reminder. It joins the live turn it is about and never starts one. */
+      contextMilestone: Schema.optional(
+        Schema.Struct({
+          tier: PositiveInt,
+          percent: NonNegativeInt,
+          usedTokens: NonNegativeInt,
+          budgetTokens: PositiveInt,
+        }),
+      ),
     }),
   ],
   (kind) => Schema.Struct({ kind }),

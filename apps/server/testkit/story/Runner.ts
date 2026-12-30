@@ -1,5 +1,6 @@
 import { CommandId, MessageId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerSettingsError } from "@t3tools/contracts/settings";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2StoredEvent,
@@ -16,6 +17,8 @@ import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import type * as Scope from "effect/Scope";
+import type * as SqlError from "effect/sql/SqlError";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -27,6 +30,8 @@ import * as EventSink from "../../src/orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../src/orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../../src/orchestration-v2/ProviderRuntimeRecoveryService.ts";
+import type * as ProjectionStore from "../../src/orchestration-v2/ProjectionStore.ts";
+import * as ServerSettings from "../../src/serverSettings.ts";
 import * as ProviderReplayHarness from "../ProviderReplayHarness.ts";
 import * as Calls from "./Calls.ts";
 import { isRecord } from "./Match.ts";
@@ -57,7 +62,20 @@ export interface StoryOptions extends Pick<
   readonly settings?: {
     readonly backgroundCompactionEnabled?: boolean;
     readonly captainModeEnabled?: boolean;
+    readonly contextMilestoneRemindersEnabled?: boolean;
   };
+  /** Server workers the story runs on its runtime, started before the first step. */
+  readonly serverWorkers?: ReadonlyArray<
+    Effect.Effect<
+      unknown,
+      SqlError.SqlError | ServerSettingsError,
+      | Scope.Scope
+      | Orchestrator.OrchestratorV2
+      | ProjectionStore.ProjectionStoreV2
+      | ServerSettings.ServerSettingsService
+      | SqlClient.SqlClient
+    >
+  >;
   /** Effect types the story makes fail on purpose; any other failed effect fails the story. */
   readonly expectedFailedEffects?: ReadonlyArray<string>;
 }
@@ -84,6 +102,7 @@ const run = Effect.fn("Story.run")(function* (
     expectedFailedEffects = [],
     providers,
     settings,
+    serverWorkers = [],
     ...harnessOptions
   }: StoryOptions & {
     readonly providers: ReadonlyArray<readonly [string, StubAdapter.StoryProviderConfig]>;
@@ -143,6 +162,13 @@ const run = Effect.fn("Story.run")(function* (
   );
   const sql = Context.get(runtime, SqlClient.SqlClient);
   const previewActivity = Context.get(runtime, PreviewAgentActivity.PreviewAgentActivity);
+  for (const serverWorker of serverWorkers) {
+    yield* serverWorker.pipe(
+      Effect.provide(ServerSettings.layerTest({ ...settings })),
+      Effect.provideContext(runtime),
+      Effect.orDie,
+    );
+  }
 
   const recorded: Array<OrchestrationV2StoredEvent> = [];
   let recordedSignal = Deferred.makeUnsafe<void>();
