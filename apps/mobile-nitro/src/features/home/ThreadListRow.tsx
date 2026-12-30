@@ -1,7 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
-import { ThreadGroupTint } from "./ThreadGroupEditSheet.tsx";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { issueChoiceLabels } from "@t3tools/client-runtime/issue-presentation";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
@@ -125,6 +124,7 @@ import { moveThreadToCaptain, setThreadCaptain } from "../thread/threadCaptainAc
 import { threadPrBadge } from "./threadPrBadge.ts";
 import { rememberActiveThreadSearch } from "./threadSearchHistory.ts";
 import {
+  HISTORY_ICON_LAYOUT,
   HighlightedTitle,
   renderThreadRowToken,
   searchTitleParts,
@@ -297,7 +297,6 @@ const SEARCH_INSET_LAYOUT = { marginTop: 4, paddingLeft: TITLE_INSET } as const;
 const SEARCH_FLUSH_LAYOUT = { marginTop: 4, paddingLeft: 0 } as const;
 const CAPTAIN_INSET_LAYOUT = { ...SEARCH_INSET_LAYOUT, flexDirection: "row", gap: 8 } as const;
 const CAPTAIN_FLUSH_LAYOUT = { ...SEARCH_FLUSH_LAYOUT, flexDirection: "row", gap: 8 } as const;
-const HISTORY_ICON_LAYOUT = { marginRight: -4 } as const;
 const PROVIDER_NAME_LAYOUT = { marginLeft: 6, maxWidth: 140 } as const;
 const DIVIDER_LAYOUT = { height: 1, marginLeft: 20 } as const;
 const SELECTION_WRAP_LAYOUT = {
@@ -653,7 +652,6 @@ function threadCardStatus(
         ? (thread.latestRun?.completedAt ?? null)
         : (workingSince ?? resolveThreadWorkingStartedAt(thread)),
     showsTimer: busy,
-    recede,
     muteTitle:
       status === "ready" &&
       recede &&
@@ -943,7 +941,6 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
         titleColor: card.muteTitle ? tone.muted : tone.foreground,
         titleDimmed: thread.titleRegeneration != null,
         searchQuery: context.titleQuery,
-        recede: card.recede,
         fade: card.fade,
         project:
           project === null
@@ -1154,7 +1151,6 @@ function defaultThreadCard(
           <Text
             fontSize={16}
             lineHeight={TITLE_LINE_HEIGHT}
-            fontWeight={card.recede ? "regular" : "medium"}
             color={card.muteTitle ? tone.muted : tone.foreground}
             numberOfLines={2}
             layout={CARD_TITLE_LAYOUT}
@@ -1919,7 +1915,6 @@ function ThreadListRowView(props: ThreadRowData) {
             <Text
               fontSize={16}
               lineHeight={TITLE_LINE_HEIGHT}
-              fontWeight={inFolder && !folderCard?.recede ? "medium" : "regular"}
               color={
                 tone.status ?? (inFolder && !folderCard?.muteTitle ? tone.foreground : tone.muted)
               }
@@ -2017,13 +2012,6 @@ function ThreadListRowView(props: ThreadRowData) {
       : rowStyles.screenBg;
   const rowContent = (
     <>
-      {outline?.color ? (
-        <ThreadGroupTint
-          color={outline.color}
-          end={item.item.groupEnd === true}
-          inset={sidebarPane ? 0 : 8}
-        />
-      ) : null}
       {grouped ? (
         <ThreadGroupRail
           end={item.item.groupEnd === true}
