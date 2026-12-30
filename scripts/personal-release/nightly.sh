@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build in a disposable sparse clone. Never rebase the working checkout.
+# Build in a disposable sparse clone. Never merge into the working checkout.
 set -euo pipefail
 root="$HOME/.local/share/t3-personal"
 export PATH="$root/bin:$HOME/.local/share/vite-plus/bin:$HOME/.local/share/pnpm/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
@@ -34,16 +34,17 @@ git remote set-url origin "$(git -C "$repo" remote get-url origin)"
 git fetch --no-tags origin main
 git sparse-checkout set --no-cone '/*' '!/.repos/'
 git checkout --detach "$ref"
-git fetch --no-tags "$upstream" main
-base=$(git merge-base HEAD FETCH_HEAD)
 git fetch --no-tags "$upstream" "$tag"
 target=$(git rev-parse 'FETCH_HEAD^{commit}')
-if git merge-base --is-ancestor "$target" "$base"; then target=$base; fi
-git merge-base --is-ancestor "$base" "$target"
 if grep -qx "Fork $ref" "$root/feed/source.txt" && grep -qx "Upstream $target" "$root/feed/source.txt"; then
   echo "Already current"; exit 0
 fi
-git -c user.name=local-build -c user.email=local@localhost rebase --onto "$target" "$base"
+# The fork takes upstream with ordinary merges, so keep to that here: a rebase would replay every
+# fork commit again and drop the conflict resolutions the fork's merge commits already hold. A
+# tag the fork already contains needs nothing; a newer one is merged in this clone only.
+if ! git merge-base --is-ancestor "$target" HEAD; then
+  git -c user.name=local-build -c user.email=local@localhost merge --no-edit "$target"
+fi
 out="$work/output"
 mkdir -p "$out/pc" "$out/android"
 printf 'Fork %s\nUpstream %s\nTree %s\nVersion %s\n' "$ref" "$target" "$(git rev-parse 'HEAD^{tree}')" "$version" > "$out/source.txt"

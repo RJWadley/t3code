@@ -21,7 +21,7 @@ It writes the Linux server, the Windows server, the Windows app zip, the install
 
 Run `bash scripts/personal-release/install-timers.sh` to schedule the build for 03:30 local time and the Mac transfer every 15 minutes. Inspect the jobs with `journalctl --user -u t3-personal-nightly -u t3-personal-pull-mac`. To run the nightly job now, use `systemctl --user start t3-personal-nightly`.
 
-The nightly job checks fork main and the latest upstream nightly in a temporary clone. It skips unchanged revisions. A rebase conflict or failed build leaves the previous build available. Resolve conflicts on the fork before retrying. The source description and binary patch let the Mac reproduce the same Git tree. Each release uses a new 0.2.N version and Android version code 1000 + N.
+The nightly job checks fork main and the latest upstream nightly in a temporary clone. It skips unchanged revisions. The fork takes upstream with ordinary merge commits (no force push), so the job merges the newest nightly tag into its clone only when fork main does not already contain it. A merge conflict or failed build leaves the previous build available and sends no alert. Fix it by merging the upstream nightly into fork main yourself, resolving conflicts in that merge, and pushing a fast-forward before the next run. The source description and binary patch let the Mac reproduce the same Git tree. Each release uses a new 0.2.N version and Android version code 1000 + N.
 
 ## Mac
 
