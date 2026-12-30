@@ -422,6 +422,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_thread_search: tool(["Search", "Searching", "Searched", "thread content"], "thread-search"),
   t3_thread_transfers: tool(["Read", "Reading", "Read", "thread transfers"], "thread-transfers"),
   t3_thread_organize: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
+  t3_thread_compact: tool(["Compact", "Compacting", "Compacted", "this thread"], "thread-organize"),
   t3_captain_thread: tool(["Take over", "Taking over", "Took over", "a thread"], "thread-organize"),
   t3_captain_thread_give_back: tool(
     ["Give back", "Giving back", "Gave back", "a thread"],

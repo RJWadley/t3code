@@ -67,3 +67,9 @@ T3CODE_AUTO_MOVE_ENVIRONMENT_IDS=<id of another machine>,<id of a third machine>
 - **Turn it off** by removing the line and restarting the service. Moves already under way finish.
 - **Check it works** by asking an agent to move to a listed machine: the thread should leave when its turn
   ends with no card to answer, and an unlisted machine should still show the card.
+
+## Agent-requested compaction
+
+Context reminders point agents, captains included, to `t3_thread_compact`. `keep_working` compacts once the turn ends and then sends one follow-up notice that resumes the unfinished work from the summary; `after_turn` compacts and stops. Nothing is sent while the turn runs, so a final answer is never interrupted.
+
+A request is dropped, never retried, when the turn does not complete, newer or queued work exists, a question or approval is open, the provider session changed, or the context was compacted meanwhile. The follow-up is sent only after the compaction completes, so a failed compaction resumes nothing. Requests live in memory and a server restart forgets them. Codex, Claude and Antigravity are supported; a turn that a compaction restarted cannot ask for `keep_working` again.

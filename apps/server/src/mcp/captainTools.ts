@@ -29,6 +29,8 @@ export const CAPTAIN_TOOLS: ReadonlySet<string> = new Set<T3McpToolId>([
   "delete_scheduled_task",
   // Answers a request for structured output, which only the thread that got it can.
   "t3_submit_output",
+  // A captain's own context fills like any agent's, and only it can end its turn.
+  "t3_thread_compact",
 ]);
 
 export const CAPTAIN_TOOL_REFUSAL =

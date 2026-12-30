@@ -786,6 +786,24 @@ describe("orchestrator MCP toolkit", () => {
             .map(({ threadId }) => threadId),
         ).toEqual([delegated.childThreadId]);
 
+        // A compaction request waits for the caller's own running turn to end; a repeat changes nothing.
+        const compactRequest = { action: "keep_working" } as const;
+        const requested = yield* invoke("t3_thread_compact", compactRequest);
+        expect(requested.structuredContent).toEqual({
+          compactsWhenTurnEnds: "keep_working",
+          alreadyRequested: false,
+        });
+        expect((yield* invoke("t3_thread_compact", compactRequest)).structuredContent).toEqual({
+          compactsWhenTurnEnds: "keep_working",
+          alreadyRequested: true,
+        });
+        expect(
+          (yield* invoke("t3_thread_compact", { action: "cancel" })).structuredContent,
+        ).toEqual({ cancelled: true });
+        expect(
+          (yield* orchestrator.getThreadProjection(parentThreadId)).runs.map((run) => run.status),
+        ).toContain("running");
+
         // Archiving detaches the provider session, so it must not land under the caller's own turn.
         const beforeSelfArchive = yield* orchestrator.getThreadProjection(parentThreadId);
         expect(beforeSelfArchive.runs.map((run) => run.status)).toContain("running");

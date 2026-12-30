@@ -37,7 +37,7 @@ describe("Spec: Context milestone reminders", () => {
       threadId: worker,
       text: new RegExp(
         `^\\[context-monitor\\] Context is at ${percent}% of the context budget \\(${used} of ${budget} tokens\\)\\. ` +
-          `At a natural breakpoint, you can compact after this turn by calling t3_thread_send with threadId "[^"]+", mode "queue" and message "/compact"\\. Continue the task normally\\.`,
+          `At a natural breakpoint, call t3_thread_compact with action "keep_working" to compact when this turn ends and resume unfinished work, or "after_turn" to compact and stop\\. Then end the turn with a brief checkpoint\\. Continue the task normally\\.`,
       ),
     });
   const delivered = [

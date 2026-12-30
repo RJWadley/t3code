@@ -74,6 +74,11 @@ export type Step =
   | { readonly _tag: "FailWrites"; readonly failing: boolean | "refused" }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
+      readonly _tag: "Run";
+      readonly label: string;
+      readonly effect: Effect.Effect<unknown>;
+    }
+  | {
       readonly _tag: "Reconcile";
       readonly trigger: "startup" | "shutdown";
       readonly abortInFlightCalls: boolean;
@@ -179,6 +184,13 @@ export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
 export const failWrites = (failing: boolean | "refused"): Step => ({ _tag: "FailWrites", failing });
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
+
+/** Runs an effect against the story's runtime, as a server caller outside the thread's commands would. */
+export const run = (label: string, effect: Effect.Effect<unknown>): Step => ({
+  _tag: "Run",
+  label,
+  effect,
+});
 
 /** `abortInFlightCalls` models a process death: in-flight provider calls never return. */
 export const reconcile = (

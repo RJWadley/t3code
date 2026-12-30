@@ -85,6 +85,7 @@ import { isRunBy } from "./captain.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { providerTurnCapabilities } from "./CommandPolicy.ts";
+import * as AgentCompaction from "./AgentCompaction.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
@@ -669,6 +670,16 @@ export interface ThreadManagementServiceShape {
     | { readonly archivesWhenTurnEnds: true },
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
   >;
+  /** Compacts the thread once its running turn ends, optionally resuming its unfinished work. */
+  readonly requestCompaction: (input: {
+    readonly threadId: ThreadId;
+    readonly action: AgentCompaction.AgentCompactionAction;
+  }) => Effect.Effect<
+    AgentCompaction.AgentCompactionRequestResult,
+    Orchestrator.OrchestratorV2Error
+  >;
+  /** Withdraws a waiting compaction request; true when there was one. */
+  readonly cancelCompaction: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly interruptThread: (
     input: ThreadManagementInterruptInput,
   ) => Effect.Effect<ThreadManagementInterruptResult, ThreadManagementFailure>;
@@ -810,6 +821,7 @@ const make = Effect.gen(function* () {
     );
   const layerScope = yield* Effect.scope;
   const pendingCloses = yield* FiberMap.make<string>();
+  const agentCompaction = yield* AgentCompaction.make;
   const agentScope = yield* AgentScope;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -3083,6 +3095,8 @@ const make = Effect.gen(function* () {
     waitForThread,
     closeAfterRun,
     closeThread,
+    requestCompaction: agentCompaction.request,
+    cancelCompaction: agentCompaction.cancel,
     interruptThread,
     stopDelegatedTasks,
     stopWorkflow,

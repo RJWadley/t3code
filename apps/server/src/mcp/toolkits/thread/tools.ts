@@ -321,7 +321,27 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const ThreadCompactTool = Tool.make("t3_thread_compact", {
+  ...commandTool,
+  description:
+    "Compact this thread when your turn ends, never mid-turn. Call at a natural breakpoint, then end with a brief checkpoint naming the next step. `keep_working`: one automatic follow-up then resumes unfinished work from the summary. `after_turn`: compact and stop. `cancel`: withdraw. A failed or stopped turn, queued messages, an open question, or an earlier compaction drops it.",
+  parameters: Schema.Struct({ action: Schema.Literals(["keep_working", "after_turn", "cancel"]) }),
+  success: Schema.Union([
+    Schema.Struct({
+      compactsWhenTurnEnds: Schema.Literals(["keep_working", "after_turn"]),
+      alreadyRequested: Schema.Boolean,
+    }),
+    Schema.Struct({ cancelled: Schema.Boolean }),
+  ]),
+})
+  .annotate(Tool.Title, "Compact this thread")
+  .annotate(Tool.Strict, true)
+  // It only schedules work on the caller's own thread, so a read-only or plan-mode agent can ask.
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const ThreadToolkit = Toolkit.make(
+  ThreadCompactTool,
   ScheduledTaskRunTool,
   ThreadSearchTool,
   ThreadConfigureTool,

@@ -48,7 +48,7 @@ describe("contextTier", () => {
 describe("contextReminderText", () => {
   it("quotes the real percent with grouped token counts and the thread's own id", () => {
     expect(contextReminderText("t1", 87, 870_000, 1_000_000)).toBe(
-      '[context-monitor] Context is at 87% of the context budget (870,000 of 1,000,000 tokens). At a natural breakpoint, you can compact after this turn by calling t3_thread_send with threadId "t1", mode "queue" and message "/compact". Continue the task normally.',
+      '[context-monitor] Context is at 87% of the context budget (870,000 of 1,000,000 tokens). At a natural breakpoint, call t3_thread_compact with action "keep_working" to compact when this turn ends and resume unfinished work, or "after_turn" to compact and stop. Then end the turn with a brief checkpoint. Continue the task normally.',
     );
   });
 });

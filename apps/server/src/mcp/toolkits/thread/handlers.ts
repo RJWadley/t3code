@@ -41,6 +41,13 @@ import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOr
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
 
+const compactionRefusals = {
+  "not-running": "This thread has no running turn to compact after.",
+  "unsupported-provider": "This thread's provider cannot compact its context.",
+  "resumed-by-compaction":
+    "This turn was started by a compaction. Do the work first; request `keep_working` from a later turn, or `after_turn` to compact and stop.",
+} as const;
+
 function cutQueuedText(text: string, limit: number) {
   const kept = graphemePrefixByCodePoints(text, limit);
   return { text: kept, truncated: kept.length < text.length };
@@ -448,6 +455,24 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               : unavailable(),
           ),
         );
+    }),
+  ),
+  t3_thread_compact: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { scope, threads } = yield* readCaller();
+      if (scope.thread === undefined) return yield* unavailable();
+      const threadId = scope.thread.threadId;
+      if (input.action === "cancel")
+        return { cancelled: yield* threads.cancelCompaction(threadId) };
+      const result = yield* threads
+        .requestCompaction({ threadId, action: input.action })
+        .pipe(Effect.mapError(dispatchFailure));
+      if (result.type === "refused")
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: compactionRefusals[result.reason],
+        });
+      return { compactsWhenTurnEnds: result.action, alreadyRequested: result.duplicate };
     }),
   ),
   t3_queue: McpToolAccess.either(

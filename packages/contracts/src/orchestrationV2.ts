@@ -1857,6 +1857,8 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
           budgetTokens: PositiveInt,
         }),
       ),
+      /** The agent asked to compact and keep working: this sends it back to its unfinished task. */
+      compactionResume: Schema.optional(Schema.Literal(true)),
     }),
   ],
   (kind) => Schema.Struct({ kind }),

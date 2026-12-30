@@ -60,7 +60,7 @@ export function contextTier(used: number, budget: number): number {
 }
 
 export function contextReminderText(
-  threadId: string,
+  _threadId: string,
   percent: number,
   used: number,
   budget: number,
@@ -68,9 +68,9 @@ export function contextReminderText(
   const tokens = (value: number) => Math.trunc(value).toLocaleString("en-US");
   return (
     `[context-monitor] Context is at ${percent}% of the context budget (${tokens(used)} of ` +
-    `${tokens(budget)} tokens). At a natural breakpoint, you can compact after this turn by ` +
-    `calling t3_thread_send with threadId ${JSON.stringify(threadId)}, mode "queue" and message ` +
-    `"/compact". Continue the task normally.`
+    `${tokens(budget)} tokens). At a natural breakpoint, call t3_thread_compact with action ` +
+    `"keep_working" to compact when this turn ends and resume unfinished work, or "after_turn" ` +
+    `to compact and stop. Then end the turn with a brief checkpoint. Continue the task normally.`
   );
 }
 

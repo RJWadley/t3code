@@ -485,6 +485,10 @@ const run = Effect.fn("Story.run")(function* (
         yield* TestClock.adjust(step.by);
         return yield* settle;
       }
+      case "Run": {
+        yield* step.effect;
+        return yield* settle;
+      }
       case "Reconcile": {
         if (step.abortInFlightCalls) {
           const unchecked = calls.pending().filter((pending) => !pending.checked);
