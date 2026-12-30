@@ -36,6 +36,81 @@ function blocksIdleCompaction(
   );
 }
 
+// Antigravity follows the BB Idle Compact plugin: at least 100K tokens and 20% of the window.
+// Antigravity reports no cache lifetime, so expiry uses the plugin's 30-minute starting estimate
+// (it learns longer or shorter lifetimes from observed cache hits; this does not).
+const ANTIGRAVITY_MIN_CONTEXT_TOKENS = 100_000;
+const ANTIGRAVITY_MIN_CONTEXT_PERCENT = 20;
+const ANTIGRAVITY_CACHE_TTL_MS = 30 * 60_000;
+const ANTIGRAVITY_MARGIN_MS = 5 * 60_000;
+// A short lifetime still leaves a start time: the margin never exceeds this share of it.
+const ANTIGRAVITY_MAX_MARGIN_SHARE = 0.2;
+
+/**
+ * The window in which an Antigravity thread whose cache was last used at `lastUsageMs` compacts
+ * while the cache is still warm, or null when it has expired or the margin leaves no time.
+ */
+export function antigravityWarmWindow(
+  lastUsageMs: number,
+  ttlMs: number,
+  nowMs: number,
+): { readonly startMs: number; readonly endMs: number } | null {
+  const margin = Math.min(ANTIGRAVITY_MARGIN_MS, ttlMs * ANTIGRAVITY_MAX_MARGIN_SHARE);
+  const endMs = lastUsageMs + ttlMs;
+  if (ttlMs - margin <= 0 || nowMs >= endMs) return null;
+  return { startMs: endMs - margin, endMs };
+}
+
+function latestProviderTurn(
+  providerTurns: OrchestrationV2ThreadProjection["providerTurns"],
+  providerThreadId: ProviderThreadId,
+) {
+  return providerTurns
+    .filter((turn) => turn.providerThreadId === providerThreadId)
+    .reduce<(typeof providerTurns)[number] | undefined>(
+      (latest, turn) => (latest === undefined || turn.ordinal > latest.ordinal ? turn : latest),
+      undefined,
+    );
+}
+
+/**
+ * Antigravity keeps the context size on its provider thread, not on a turn. The size stays at the
+ * last reported value when a turn reports none (and a compaction clears it), so it only counts
+ * when the latest turn reported usage of its own: a stale or inflated size never starts a
+ * second compaction.
+ */
+function antigravityIdleWindow(
+  providerThread: OrchestrationV2ThreadProjection["providerThreads"][number],
+  providerTurns: OrchestrationV2ThreadProjection["providerTurns"],
+  latestRun: OrchestrationV2ThreadProjection["runs"][number],
+  nowMs: number,
+): { readonly startMs: number; readonly endMs: number } | null {
+  const usage = providerThread.contextUsage;
+  const turn = latestProviderTurn(providerTurns, providerThread.id);
+  if (
+    usage == null ||
+    turn?.status !== "completed" ||
+    turn.turnTokenUsage === undefined ||
+    turn.turnTokenUsage.usageStatus === "unavailable" ||
+    turn.turnTokenUsage.localCommand === true
+  )
+    return null;
+  // Without a known window the share cannot be judged, so the thread is left alone.
+  const usedPercent =
+    usage.maxTokens === undefined ? 0 : (usage.usedTokens / usage.maxTokens) * 100;
+  if (
+    usage.usedTokens < ANTIGRAVITY_MIN_CONTEXT_TOKENS ||
+    usedPercent < ANTIGRAVITY_MIN_CONTEXT_PERCENT
+  )
+    return null;
+  // The cache was last used by the newer of the turn's end and the run's end.
+  const lastUsageMs = Math.max(
+    DateTime.toEpochMillis(latestRun.completedAt!),
+    turn.completedAt === null ? 0 : DateTime.toEpochMillis(turn.completedAt),
+  );
+  return antigravityWarmWindow(lastUsageMs, ANTIGRAVITY_CACHE_TTL_MS, nowMs);
+}
+
 function latestTokenUsage(
   providerTurns: OrchestrationV2ThreadProjection["providerTurns"],
   providerThreadId: ProviderThreadId | null,
@@ -126,6 +201,10 @@ export function idleCompactionWindow(
     turnItems: turnItems.filter((item) => item.type !== "subagent" || item.origin !== "app_owned"),
     activeProviderThreadId: thread.activeProviderThreadId,
   });
+  const providerThread = providerThreads.find(
+    (candidate) => candidate.id === thread.activeProviderThreadId,
+  );
+  const antigravity = providerThread?.driver === "antigravity";
   if (
     runtimeRequests.some((request) => request.status === "pending") ||
     // A pending merge-back belongs to the user's next message.
@@ -135,15 +214,15 @@ export function idleCompactionWindow(
         transfer.targetThreadId === thread.id &&
         transfer.status === "pending",
     ) ||
-    pendingNativeBackgroundWork.some(blocksIdleCompaction)
+    // Antigravity's background commands end with its process, and it has no wake to wait for.
+    (antigravity
+      ? pendingNativeBackgroundWork.length > 0
+      : pendingNativeBackgroundWork.some(blocksIdleCompaction))
   )
     return null;
-  const providerThread = providerThreads.find(
-    (candidate) => candidate.id === thread.activeProviderThreadId,
-  );
-  // The thread's current selection receives the /compact, so it must still be this Claude session.
+  // The thread's current selection receives the /compact, so it must still be this session.
   if (
-    providerThread?.driver !== "claudeAgent" ||
+    (providerThread?.driver !== "claudeAgent" && !antigravity) ||
     providerThread.id !== latestRun.providerThreadId ||
     providerThread.providerInstanceId !== thread.providerInstanceId ||
     latestRun.providerInstanceId !== thread.providerInstanceId ||
@@ -151,6 +230,10 @@ export function idleCompactionWindow(
     latestRun.modelSelection.model !== thread.modelSelection.model
   )
     return null;
+  if (antigravity) {
+    const warm = antigravityIdleWindow(providerThread, providerTurns, latestRun, nowMs);
+    return warm === null ? null : { runId: latestRun.id, ...warm, hasNativeBackgroundWork: false };
+  }
   const usage = latestTokenUsage(providerTurns, providerThread.id);
   if ((usage?.usedTokens ?? 0) < MIN_CONTEXT_TOKENS) return null;
   const endMs = promptCacheEndMs(usage);

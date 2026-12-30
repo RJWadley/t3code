@@ -38,6 +38,15 @@ API keys are stored outside `settings.json`, and ambient `GEMINI_API_KEY` / Goog
 - **Subagents**: Batched subagent activity is inspectable read-only via **Subagent work** (**Work** on mobile).
 - Antigravity creates empty `.gemini/skills` and `.agents/skills` directories in workspaces on start (untracked by Git).
 
+### Compact idle threads
+
+With **Settings → Providers → Advanced → Compact idle threads** set to **Before the cache expires (beta)**, T3 Code sends `/compact` to an idle Antigravity thread while its prompt cache is still warm. Antigravity reports no cache lifetime, so T3 Code assumes 30 minutes and compacts 5 minutes before that (a short lifetime keeps the lead to a fifth of it).
+
+- **Size**: The thread must hold at least 100,000 tokens and 20% of the model's context window.
+- **Skipped**: Threads that are settled or snoozed, have queued work, a pending approval or question, or background work, or whose latest message was already a `/compact`. So are threads whose provider has not advertised `/compact`, and ones whose latest turn reported no context size.
+- **Usage limits**: A limit that resets before the cache expires delays the compaction until 30 seconds after the reset. Otherwise it is skipped.
+- **Not covered**: **When you return** does nothing for Antigravity, and a compaction cut short by a server restart is not retried.
+
 ### Skills and attachments
 
 - **Project skills**: Loaded in priority order from `.gemini/skills`, `.agents/skills`, then `.agent/skills`.

@@ -4,6 +4,7 @@ import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   DEFAULT_SERVER_SETTINGS,
+  resolveIdleCompaction,
   SecretProviderKind,
   ServerSettings,
   ServerSettingsPatch,
@@ -96,6 +97,21 @@ describe("serverSettings helpers", () => {
     expect(stillOff.idleCompaction).toBe("off");
     const on = applyServerSettingsPatch(off, { compactIdleThreads: true });
     expect([on.idleCompaction, on.compactIdleThreads]).toEqual(["beforeCacheExpires", true]);
+  });
+
+  it('stores "Before the cache expires" when Antigravity is the only provider configured', () => {
+    const antigravity = ProviderInstanceId.make("antigravity");
+    const onlyAntigravity = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [antigravity]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
+      },
+    };
+    const next = applyServerSettingsPatch(onlyAntigravity, {
+      idleCompaction: "beforeCacheExpires",
+    });
+    expect(resolveIdleCompaction(next, antigravity)).toBe("beforeCacheExpires");
+    expect(Object.keys(next.providerInstances)).toEqual([antigravity]);
   });
 
   it("changes a cleanup rule without replacing the machine's other rules", () => {

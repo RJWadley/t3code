@@ -1,10 +1,13 @@
 import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { IDLE_COMPACTION_TEXT } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { type ScheduledTask, scheduledTaskThreadMode } from "@t3tools/contracts/scheduledTask";
+import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts/server";
 import {
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts/settings";
+import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -12,6 +15,7 @@ import * as FiberMap from "effect/FiberMap";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -20,6 +24,59 @@ import { idleCompactionWindow } from "./IdleCompaction.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+
+// Start a compaction this long after a usage limit resets, once the provider accepts requests.
+const AFTER_LIMIT_RESET_MS = 30_000;
+// How long to trust a usage limit that reports no reset time, counted from when it was read.
+const UNKNOWN_LIMIT_RESET_MS = 15 * 60_000;
+
+/** The drivers whose idle threads this service compacts. */
+type IdleCompactionDriver = "claudeAgent" | "antigravity";
+
+function idleCompactionDriver(
+  providerInstances: Parameters<typeof resolveIdleCompaction>[0]["providerInstances"],
+  instanceId: ProviderInstanceId,
+): IdleCompactionDriver | null {
+  // An instance without settings is a built-in one, named after its driver.
+  const driver = Object.hasOwn(providerInstances, instanceId)
+    ? providerInstances[instanceId]?.driver
+    : instanceId;
+  if (driver === "claudeAgent") return "claudeAgent";
+  return driver === "antigravity" ? "antigravity" : null;
+}
+
+/**
+ * Whether the provider can take a `/compact` now: usable, and its last session advertised the
+ * command. Without that, the adapter would fail the run, so an idle thread is left alone.
+ */
+function advertisesCompaction(provider: ServerProvider | undefined): boolean {
+  const compacts = (commands: ServerProvider["slashCommands"]) =>
+    commands.some((command) => command.name === "compact");
+  return (
+    provider !== undefined &&
+    isProviderAvailable(provider) &&
+    provider.auth.status !== "unauthenticated" &&
+    (compacts(provider.slashCommands) ||
+      (provider.workspaceSnapshots ?? []).some((snapshot) => compacts(snapshot.slashCommands)))
+  );
+}
+
+/**
+ * When the provider's usage limit lifts, or null when it is not limited. A limit that reports no
+ * reset time is trusted for a while after it was read, then tried again.
+ */
+function usageLimitedUntilMs(
+  provider: ServerProvider | undefined,
+  model: string,
+  nowMs: number,
+): number | null {
+  const exhausted = exhaustedUsageWindow(provider, nowMs, model);
+  if (exhausted === undefined) return null;
+  const resetsAtMs = Date.parse(exhausted.resetsAt ?? "");
+  if (Number.isFinite(resetsAtMs)) return resetsAtMs;
+  const untilMs = Date.parse(provider?.usageLimits?.checkedAt ?? "") + UNKNOWN_LIMIT_RESET_MS;
+  return Number.isFinite(untilMs) && untilMs > nowMs ? untilMs : null;
+}
 
 function continuesThread(task: ScheduledTask, threadId: ThreadId): boolean {
   return task.enabled && task.threadId === threadId && scheduledTaskThreadMode(task) === "continue";
@@ -33,9 +90,10 @@ function nextRunInThreadMs(task: ScheduledTask, threadId: ThreadId): number | nu
 }
 
 /**
- * Sends `/compact` to an idle Claude thread shortly before its prompt cache expires, or right
- * away after a scheduled run when the next task to continue it runs after expiry (Codex's cache
- * never expires). Timers live in memory, so a restart skips compactions still waiting.
+ * Sends `/compact` to an idle Claude or Antigravity thread shortly before its prompt cache
+ * expires, or right away after a scheduled run when the next task to continue it runs after
+ * expiry (Claude only; Codex's cache never expires). Timers live in memory, so a restart skips
+ * compactions still waiting.
  */
 export const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -44,6 +102,17 @@ export const make = Effect.gen(function* () {
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+
+  /** The provider's last reported state, or undefined when no registry or instance is known. */
+  const providerSnapshot = Effect.fn("IdleCompactionService.providerSnapshot")(function* (
+    instanceId: ProviderInstanceId,
+  ) {
+    if (Option.isNone(providerRegistry)) return undefined;
+    return (yield* providerRegistry.value.getProviders).find(
+      (provider) => provider.instanceId === instanceId,
+    );
+  });
 
   /** When the task behind this message next continues the thread, or null to not compact for it. */
   const scheduledContinuation = Effect.fn("IdleCompactionService.scheduledContinuation")(function* (
@@ -77,12 +146,10 @@ export const make = Effect.gen(function* () {
       while (true) {
         const current = yield* settings.getSettings;
         const thread = yield* projections.getThread(threadId);
-        const claudeInstance = Object.hasOwn(current.providerInstances, thread.providerInstanceId)
-          ? current.providerInstances[thread.providerInstanceId]?.driver === "claudeAgent"
-          : thread.providerInstanceId === "claudeAgent";
+        const driver = idleCompactionDriver(current.providerInstances, thread.providerInstanceId);
         const mode = resolveIdleCompaction(current, thread.providerInstanceId);
         if (
-          !claudeInstance ||
+          driver === null ||
           mode === "off" ||
           !resolveProjectProviderInstanceEnabled(
             current,
@@ -91,9 +158,11 @@ export const make = Effect.gen(function* () {
           )
         )
           return;
-        const scheduled = run.freshContext
-          ? null
-          : yield* scheduledContinuation(threadId, run.userMessageId);
+        // Only Claude compacts for a scheduled continuation; Antigravity waits for the window.
+        const scheduled =
+          run.freshContext || driver !== "claudeAgent"
+            ? null
+            : yield* scheduledContinuation(threadId, run.userMessageId);
         if (mode !== "beforeCacheExpires" && scheduled === null) return;
         const activeProviderThreadIds =
           thread.activeProviderThreadId === null ? [] : [thread.activeProviderThreadId];
@@ -119,7 +188,10 @@ export const make = Effect.gen(function* () {
             // Without an active provider thread there is no session to compact.
             providerThreadIds: activeProviderThreadIds,
             providerTurnThreadIds: activeProviderThreadIds,
-            latestProviderTurnUsageOnly: true,
+            // Antigravity's turns carry no cache usage, only whether the latest one reported any.
+            ...(driver === "antigravity"
+              ? { latestProviderTurnOnly: true as const }
+              : { latestProviderTurnUsageOnly: true as const }),
             runtimeRequestStatuses: ["pending"],
             contextTransferStatuses: ["pending"],
           },
@@ -165,6 +237,24 @@ export const make = Effect.gen(function* () {
         if (!compactNow && nowMs < window.startMs) {
           yield* Effect.sleep(Duration.millis(window.startMs - nowMs));
           continue;
+        }
+        if (driver === "antigravity") {
+          // Judged when the compaction is due, from the provider's latest state.
+          const provider = yield* providerSnapshot(records.thread.providerInstanceId);
+          if (!advertisesCompaction(provider)) return;
+          const limitedUntilMs = usageLimitedUntilMs(
+            provider,
+            records.thread.modelSelection.model,
+            nowMs,
+          );
+          if (limitedUntilMs !== null) {
+            // A compaction sent while limited fails at once. Retry after the reset when the
+            // cache outlives it; otherwise the window is lost.
+            const retryMs = limitedUntilMs + AFTER_LIMIT_RESET_MS;
+            if (retryMs >= window.endMs) return;
+            yield* Effect.sleep(Duration.millis(retryMs - nowMs));
+            continue;
+          }
         }
         // Dispatch treats the run as busy until its turn-end capture commits, and that commit
         // reports the run again, with its checkpoint, before the capture effect settles.

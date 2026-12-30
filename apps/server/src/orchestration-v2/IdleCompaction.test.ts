@@ -12,6 +12,7 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  RuntimeRequestId,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
@@ -22,6 +23,8 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -31,6 +34,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -38,6 +42,7 @@ import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import {
+  antigravityWarmWindow,
   idleCompactionWindow,
   isStaleReturnCompaction,
   type IdleCompactionRecords,
@@ -309,11 +314,77 @@ function scheduledFreshRunAfterConversation(
   };
 }
 
+const antigravityInstance = ProviderInstanceId.make("antigravity");
+const antigravityModelSelection = { instanceId: antigravityInstance, model: "gemini-3-pro" };
+
+/** An idle Antigravity thread: 200K of a 1M window (20%), cache last used at NOW_MS. */
+function antigravityRecords(
+  usage: { readonly usedTokens?: number; readonly maxTokens?: number | undefined } = {},
+): ReturnType<typeof records> {
+  const base = records();
+  return {
+    ...base,
+    thread: {
+      ...base.thread,
+      providerInstanceId: antigravityInstance,
+      modelSelection: antigravityModelSelection,
+    },
+    runs: base.runs.map((run) => ({
+      ...run,
+      providerInstanceId: antigravityInstance,
+      modelSelection: antigravityModelSelection,
+    })),
+    providerThreads: base.providerThreads.map((providerThread) => ({
+      ...providerThread,
+      driver: ProviderDriverKind.make("antigravity"),
+      providerInstanceId: antigravityInstance,
+      contextUsage: {
+        usedTokens: usage.usedTokens ?? 200_000,
+        ...("maxTokens" in usage
+          ? usage.maxTokens === undefined
+            ? {}
+            : { maxTokens: usage.maxTokens }
+          : { maxTokens: 1_000_000 }),
+      },
+    })),
+    // Antigravity reports no cache usage on a turn, only the request's own counts.
+    providerTurns: base.providerTurns.map(({ tokenUsage: _unused, ...turn }) => ({
+      ...turn,
+      turnTokenUsage: {
+        usageScope: "main_agent" as const,
+        usageStatus: "complete" as const,
+        hasSubagents: false,
+        inputTokens: 200_000,
+        outputTokens: 100,
+      },
+    })),
+  };
+}
+
+function antigravityProvider(overrides: Partial<ServerProvider> = {}): ServerProvider {
+  return {
+    instanceId: antigravityInstance,
+    driver: ProviderDriverKind.make("antigravity"),
+    displayName: "Antigravity",
+    enabled: true,
+    installed: true,
+    version: "1.6.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: DateTime.formatIso(at()),
+    models: [],
+    slashCommands: [{ name: "compact" }],
+    skills: [],
+    ...overrides,
+  };
+}
+
 function makeIdleCompactionRuntime(input: {
   readonly settings: Partial<Parameters<typeof ServerSettings.layerTest>[0]>;
   readonly tasks?: ReadonlyMap<ScheduledTaskId, ScheduledTask>;
+  readonly providers?: ReadonlyArray<ServerProvider> | undefined;
   readonly onHistoryRead?: () => void;
-  readonly onDispatch?: (commandId: CommandId) => void;
+  readonly onDispatch?: (commandId: CommandId, nowMs: number) => void;
 }) {
   const databaseLayer = SqlitePersistence.layerMemory;
   const baseRuntime = ProviderReplayHarness.layerWithRegistry(
@@ -334,10 +405,11 @@ function makeIdleCompactionRuntime(input: {
             const store = yield* ProjectionStore.ProjectionStoreV2;
             return ProjectionStore.ProjectionStoreV2.of({
               ...store,
-              getThreadRecords: (targetThreadId, fields, options) => {
-                input.onHistoryRead?.();
-                return store.getThreadRecords(targetThreadId, fields, options);
-              },
+              // Reported once the records are back: the service acts on them without waiting again.
+              getThreadRecords: (targetThreadId, fields, options) =>
+                store
+                  .getThreadRecords(targetThreadId, fields, options)
+                  .pipe(Effect.tap(() => Effect.sync(() => input.onHistoryRead?.()))),
             });
           }),
         ).pipe(Layer.provide(baseRuntime));
@@ -351,19 +423,33 @@ function makeIdleCompactionRuntime(input: {
             return Orchestrator.OrchestratorV2.of({
               ...orchestrator,
               dispatch: (command) =>
-                Effect.sync(() => {
-                  input.onDispatch?.(command.commandId);
+                Effect.gen(function* () {
+                  input.onDispatch?.(command.commandId, yield* Clock.currentTimeMillis);
                   return { sequence: 1, storedEvents: [] };
                 }),
             });
           }),
         ).pipe(Layer.provide(baseRuntime));
+  // Without providers there is no registry at all, as in a server that cannot list them.
+  const layerProviders =
+    input.providers === undefined
+      ? Layer.empty
+      : Layer.effect(
+          ProviderRegistry.ProviderRegistry,
+          Effect.map(ProviderRegistry.ProviderRegistry, (empty) =>
+            ProviderRegistry.ProviderRegistry.of({
+              ...empty,
+              getProviders: Effect.succeed(input.providers ?? []),
+            }),
+          ),
+        ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
   return Layer.mergeAll(
     baseRuntime,
     ServerSettings.layerTest(input.settings),
     scheduledTaskLookupLayer(input.tasks ?? new Map()),
     layerProjectionStore,
     layerOrchestrator,
+    layerProviders,
   );
 }
 
@@ -1090,6 +1176,702 @@ describe("IdleCompactionService", () => {
         });
         const after = yield* projections.getThreadProjection(threadId);
         expect(after.runs).toHaveLength(test.compacts ? 2 : 1);
+      }).pipe(Effect.provide(runtimeLayer));
+    }),
+  );
+});
+
+describe("Antigravity idle compaction", () => {
+  const minutes = (count: number) => count * MINUTE_MS;
+
+  describe("antigravityWarmWindow", () => {
+    it("compacts five minutes before a 30-minute cache expires, and never after", () => {
+      expect(antigravityWarmWindow(NOW_MS, minutes(30), NOW_MS)).toEqual({
+        startMs: NOW_MS + minutes(25),
+        endMs: NOW_MS + minutes(30),
+      });
+      expect(antigravityWarmWindow(NOW_MS, minutes(30), NOW_MS + minutes(30) - 1)).not.toBeNull();
+      expect(antigravityWarmWindow(NOW_MS, minutes(30), NOW_MS + minutes(30))).toBeNull();
+    });
+
+    it("keeps the margin to a fifth of a short lifetime, so it still schedules", () => {
+      expect(antigravityWarmWindow(NOW_MS, minutes(10), NOW_MS)).toEqual({
+        startMs: NOW_MS + minutes(8),
+        endMs: NOW_MS + minutes(10),
+      });
+      // 5 minutes would leave nothing of a 5-minute lifetime; a fifth leaves 4 of it.
+      expect(antigravityWarmWindow(NOW_MS, minutes(5), NOW_MS)?.startMs).toBe(NOW_MS + minutes(4));
+    });
+  });
+
+  describe("idleCompactionWindow", () => {
+    const window = (data: IdleCompactionRecords, nowMs = NOW_MS) =>
+      idleCompactionWindow(data, nowMs);
+
+    it("opens 25 minutes after the cache was last used, from 100K tokens and 20% of the window", () => {
+      expect(window(antigravityRecords())).toEqual({
+        runId,
+        startMs: NOW_MS + minutes(25),
+        endMs: NOW_MS + minutes(30),
+        hasNativeBackgroundWork: false,
+      });
+      // Exactly 100K tokens at exactly 20% qualifies; either side of it does not.
+      expect(
+        window(antigravityRecords({ usedTokens: 100_000, maxTokens: 500_000 })),
+      ).not.toBeNull();
+      expect(window(antigravityRecords({ usedTokens: 99_999, maxTokens: 100_000 }))).toBeNull();
+      expect(window(antigravityRecords({ usedTokens: 199_999, maxTokens: 1_000_000 }))).toBeNull();
+      expect(window(antigravityRecords({ usedTokens: 100_000, maxTokens: 501_000 }))).toBeNull();
+      // An unknown window cannot be judged, and an expired cache is not worth reading.
+      expect(window(antigravityRecords({ maxTokens: undefined }))).toBeNull();
+      expect(window(antigravityRecords(), NOW_MS + minutes(30))).toBeNull();
+    });
+
+    it("measures from the later of the run's and the turn's end", () => {
+      const data = antigravityRecords();
+      data.providerTurns = data.providerTurns.map((turn) => ({
+        ...turn,
+        completedAt: at(minutes(2)),
+      }));
+      expect(window(data)?.endMs).toBe(NOW_MS + minutes(32));
+    });
+
+    it("ignores a size that no turn reported, so stale or inflated usage never repeats a compaction", () => {
+      // A turn that reported nothing leaves the previous size in place.
+      const unreported = antigravityRecords();
+      unreported.providerTurns = unreported.providerTurns.map((turn) => ({
+        ...turn,
+        turnTokenUsage: {
+          usageScope: "main_agent" as const,
+          usageStatus: "unavailable" as const,
+          hasSubagents: false,
+        },
+      }));
+      expect(window(unreported)).toBeNull();
+      const localCommand = antigravityRecords();
+      localCommand.providerTurns = localCommand.providerTurns.map((turn) => ({
+        ...turn,
+        turnTokenUsage: { ...turn.turnTokenUsage!, localCommand: true },
+      }));
+      expect(window(localCommand)).toBeNull();
+      // A compaction clears the size; the thread has none until its next turn reports one.
+      const cleared = antigravityRecords();
+      cleared.providerThreads = cleared.providerThreads.map((providerThread) => ({
+        ...providerThread,
+        contextUsage: null,
+      }));
+      expect(window(cleared)).toBeNull();
+      // The compaction run itself never compacts again, whatever size it left behind.
+      const compaction = antigravityRecords();
+      compaction.messages = [{ ...compaction.messages[0]!, text: " /Compact " }];
+      expect(window(compaction)).toBeNull();
+      const noTurn = antigravityRecords();
+      noTurn.providerTurns = [];
+      expect(window(noTurn)).toBeNull();
+    });
+
+    it("waits out anything the user or the agent still owns", () => {
+      const settled = antigravityRecords();
+      settled.thread = { ...settled.thread, settledAt: at(-1) };
+      expect(window(settled)).toBeNull();
+      const snoozed = antigravityRecords();
+      snoozed.thread = { ...snoozed.thread, snoozedUntil: at(minutes(60)) };
+      expect(window(snoozed)).toBeNull();
+      const wokenSnooze = antigravityRecords();
+      wokenSnooze.thread = { ...wokenSnooze.thread, snoozedUntil: at(-1) };
+      expect(window(wokenSnooze)).not.toBeNull();
+      const approval = antigravityRecords();
+      approval.runtimeRequests = [
+        {
+          id: RuntimeRequestId.make("request-1"),
+          nodeId: NodeId.make("root-node"),
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: at(),
+          resolvedAt: null,
+        },
+      ];
+      expect(window(approval)).toBeNull();
+      for (const status of ["queued", "running"] as const) {
+        const busy = antigravityRecords();
+        busy.runs = [
+          ...busy.runs,
+          {
+            ...busy.runs[0]!,
+            id: RunId.make("run-2"),
+            ordinal: 2,
+            userMessageId: MessageId.make("message-2"),
+            status,
+            completedAt: null,
+          },
+        ];
+        expect(window(busy)).toBeNull();
+      }
+      // A background command ends with Antigravity's process, so any pending work holds it.
+      // Claude keeps compacting around the same command.
+      const pendingCommand = {
+        taskId: "dev-server",
+        kind: "command" as const,
+        runId,
+      };
+      const working = antigravityRecords();
+      working.providerThreads = working.providerThreads.map((providerThread) => ({
+        ...providerThread,
+        pendingBackgroundTasks: [pendingCommand],
+      }));
+      expect(window(working)).toBeNull();
+      const claude = records({ cacheExpiresInMs: minutes(30) });
+      claude.providerThreads = claude.providerThreads.map((providerThread) => ({
+        ...providerThread,
+        pendingBackgroundTasks: [pendingCommand],
+      }));
+      expect(window(claude)?.hasNativeBackgroundWork).toBe(true);
+    });
+
+    it("stays with the session and model the compaction would go to", () => {
+      const remodeled = antigravityRecords();
+      remodeled.thread = {
+        ...remodeled.thread,
+        modelSelection: { ...antigravityModelSelection, model: "gemini-3-flash" },
+      };
+      expect(window(remodeled)).toBeNull();
+      const switched = antigravityRecords();
+      switched.thread = {
+        ...switched.thread,
+        providerInstanceId: ProviderInstanceId.make("antigravity-work"),
+      };
+      expect(window(switched)).toBeNull();
+      const otherDriver = antigravityRecords();
+      otherDriver.providerThreads = otherDriver.providerThreads.map((providerThread) => ({
+        ...providerThread,
+        driver: ProviderDriverKind.make("acp-other"),
+      }));
+      expect(window(otherDriver)).toBeNull();
+    });
+
+    it("leaves Codex alone however large the thread is", () => {
+      const codex = antigravityRecords({ usedTokens: 900_000 });
+      codex.providerThreads = codex.providerThreads.map((providerThread) => ({
+        ...providerThread,
+        driver: ProviderDriverKind.make("codex"),
+      }));
+      expect(window(codex)).toBeNull();
+    });
+  });
+});
+
+describe("IdleCompactionService for Antigravity", () => {
+  const minutes = (count: number) => count * MINUTE_MS;
+
+  /**
+   * Completes the thread's latest run, then moves the clock a minute at a time until the service
+   * finishes with it (it dispatched or skipped), so the dispatch time is the clock's at that moment.
+   */
+  const runWarmIdle = Effect.fnUntraced(function* (input: {
+    readonly data?: IdleCompactionRecords;
+    readonly settings?: Parameters<typeof makeIdleCompactionRuntime>[0]["settings"];
+    readonly providers?: ReadonlyArray<ServerProvider> | undefined;
+    readonly completedRunId?: RunId;
+  }) {
+    yield* TestClock.setTime(NOW_MS);
+    const data = input.data ?? antigravityRecords();
+    const completed = data.runs.find((run) => run.id === (input.completedRunId ?? runId))!;
+    const dispatches: Array<{ readonly commandId: string; readonly atMs: number }> = [];
+    let historyReads = 0;
+    const read = yield* Deferred.make<void>();
+    const done = yield* Deferred.make<void>();
+    const tracer = Tracer.make({
+      span(options) {
+        const span = new Tracer.NativeSpan(options);
+        const end = span.end.bind(span);
+        span.end = (...args) => {
+          end(...args);
+          if (span.name === "IdleCompactionService.compactWhenDue") {
+            Deferred.doneUnsafe(done, Effect.void);
+          }
+        };
+        return span;
+      },
+    });
+    const runtimeLayer = makeIdleCompactionRuntime({
+      settings: input.settings ?? antigravitySettings(),
+      // A provider list the test did not give is a server without a registry.
+      providers: "providers" in input ? input.providers : [antigravityProvider()],
+      onHistoryRead: () => {
+        historyReads++;
+        Deferred.doneUnsafe(read, Effect.void);
+      },
+      onDispatch: (commandId, atMs) => {
+        dispatches.push({ commandId, atMs });
+      },
+    });
+    yield* Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      yield* sink.write({ events: seedEventsFromRecords(data, "antigravity") });
+      const service = yield* IdleCompactionService.make;
+      yield* service.start();
+      yield* Effect.yieldNow;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("antigravity-completed"),
+            type: "run.updated",
+            threadId,
+            runId: completed.id,
+            occurredAt: at(),
+            payload: completed,
+          },
+        ],
+      });
+      // The service reads the thread, then sleeps until the window opens: move the clock once it
+      // has, through the window and any wait for a usage limit. It may also finish without sleeping.
+      yield* Effect.raceFirst(Deferred.await(done), Deferred.await(read));
+      yield* TestClock.adjust(minutes(60));
+      yield* Deferred.await(done);
+    }).pipe(Effect.provide(runtimeLayer), Effect.withTracer(tracer));
+    return { dispatches, historyReads };
+  });
+
+  /** Antigravity is off until configured, so every case runs on an enabled instance. */
+  const antigravitySettings = (
+    input: {
+      readonly idleCompaction?: "onReturn" | "beforeCacheExpires" | "off";
+      readonly config?: Record<string, unknown>;
+    } = {},
+  ) => ({
+    idleCompaction: input.idleCompaction ?? ("beforeCacheExpires" as const),
+    providerInstances: {
+      [antigravityInstance]: {
+        driver: ProviderDriverKind.make("antigravity"),
+        enabled: true,
+        config: input.config ?? {},
+      },
+    },
+  });
+
+  const usageLimited = (resetsAtMs: number | null, checkedAtMs = NOW_MS): ServerProvider =>
+    antigravityProvider({
+      usageLimits: {
+        checkedAt: DateTime.formatIso(DateTime.makeUnsafe(checkedAtMs)),
+        windows: [
+          {
+            id: "gemini-pro",
+            kind: "session",
+            label: "Gemini",
+            usedPercent: 100,
+            ...(resetsAtMs === null
+              ? {}
+              : { resetsAt: DateTime.formatIso(DateTime.makeUnsafe(resetsAtMs)) }),
+          },
+        ],
+      },
+    });
+
+  it.effect("compacts once, 25 minutes after the cache was last used", () =>
+    Effect.gen(function* () {
+      const { dispatches } = yield* runWarmIdle({});
+      expect(dispatches).toEqual([
+        { commandId: "server:idle-compact:idle-thread:run-1", atMs: NOW_MS + minutes(25) },
+      ]);
+    }),
+  );
+
+  it.effect("compacts a 16% thread only once it passes the plugin's 20% threshold", () =>
+    Effect.gen(function* () {
+      const small = yield* runWarmIdle({
+        data: antigravityRecords({ usedTokens: 160_000, maxTokens: 1_000_000 }),
+      });
+      expect(small.dispatches).toEqual([]);
+      const large = yield* runWarmIdle({
+        data: antigravityRecords({ usedTokens: 160_000, maxTokens: 800_000 }),
+      });
+      expect(large.dispatches).toHaveLength(1);
+    }),
+  );
+
+  it.effect.each([
+    { name: "when you return", settings: antigravitySettings({ idleCompaction: "onReturn" }) },
+    { name: "never", settings: antigravitySettings({ idleCompaction: "off" }) },
+    {
+      name: "the instance opts out",
+      settings: antigravitySettings({ config: { idleCompaction: "off" } }),
+    },
+    {
+      name: "the instance is not configured",
+      settings: { idleCompaction: "beforeCacheExpires" as const },
+    },
+    {
+      name: "the project turns the provider off",
+      settings: {
+        ...antigravitySettings(),
+        projectSettingsOverrides: {
+          [ProjectId.make("project")]: {
+            providerInstances: { [antigravityInstance]: { enabled: false } },
+          },
+        },
+      },
+    },
+  ])("does nothing unless opted in: $name", ({ settings }) =>
+    Effect.gen(function* () {
+      const { dispatches, historyReads } = yield* runWarmIdle({ settings });
+      expect(dispatches).toEqual([]);
+      expect(historyReads).toBe(0);
+    }),
+  );
+
+  it.effect("opts in through the instance when the default is off", () =>
+    Effect.gen(function* () {
+      const { dispatches } = yield* runWarmIdle({
+        settings: antigravitySettings({
+          idleCompaction: "off",
+          config: { idleCompaction: "beforeCacheExpires" },
+        }),
+      });
+      expect(dispatches).toHaveLength(1);
+    }),
+  );
+
+  it.effect.each([
+    {
+      name: "the last session never advertised /compact",
+      providers: [antigravityProvider({ slashCommands: [] })],
+    },
+    {
+      name: "the provider is unavailable",
+      providers: [antigravityProvider({ availability: "unavailable" })],
+    },
+    {
+      name: "the account is signed out",
+      providers: [antigravityProvider({ auth: { status: "unauthenticated" } })],
+    },
+    { name: "the server has no provider registry", providers: undefined },
+    { name: "the provider is unknown to the registry", providers: [] },
+  ])("skips when $name", ({ providers }) =>
+    Effect.gen(function* () {
+      const { dispatches } = yield* runWarmIdle({ providers });
+      expect(dispatches).toEqual([]);
+    }),
+  );
+
+  it.effect("accepts /compact advertised only for a workspace", () =>
+    Effect.gen(function* () {
+      const { dispatches } = yield* runWarmIdle({
+        providers: [
+          antigravityProvider({
+            slashCommands: [],
+            workspaceSnapshots: [
+              {
+                cwd: "/repo",
+                checkedAt: DateTime.formatIso(at()),
+                slashCommands: [{ name: "compact" }],
+                skills: [],
+              },
+            ],
+          }),
+        ],
+      });
+      expect(dispatches).toHaveLength(1);
+    }),
+  );
+
+  it.effect("waits for a usage limit that lifts before the cache expires", () =>
+    Effect.gen(function* () {
+      const { dispatches } = yield* runWarmIdle({
+        providers: [usageLimited(NOW_MS + minutes(26))],
+      });
+      // Thirty seconds after the reset, still inside the window.
+      expect(dispatches.map((dispatch) => dispatch.atMs)).toEqual([NOW_MS + minutes(26) + 30_000]);
+    }),
+  );
+
+  it.effect.each([
+    {
+      name: "a limit that lifts after the cache expires",
+      provider: usageLimited(NOW_MS + minutes(40)),
+    },
+    {
+      name: "a limit that lifts too late to leave the margin",
+      provider: usageLimited(NOW_MS + minutes(29.75)),
+    },
+    {
+      name: "a limit with no reset time, read recently",
+      provider: usageLimited(null, NOW_MS + minutes(20)),
+    },
+  ])("skips for $name", ({ provider }) =>
+    Effect.gen(function* () {
+      const { dispatches } = yield* runWarmIdle({ providers: [provider] });
+      expect(dispatches).toEqual([]);
+    }),
+  );
+
+  it.effect("goes ahead when a limit with no reset time was read long ago", () =>
+    Effect.gen(function* () {
+      const { dispatches } = yield* runWarmIdle({ providers: [usageLimited(null, NOW_MS)] });
+      expect(dispatches.map((dispatch) => dispatch.atMs)).toEqual([NOW_MS + minutes(25)]);
+    }),
+  );
+
+  it.effect("ignores a limit on the other model pool", () =>
+    Effect.gen(function* () {
+      const provider = usageLimited(NOW_MS + minutes(40));
+      const other = {
+        ...provider,
+        usageLimits: {
+          ...provider.usageLimits!,
+          windows: provider.usageLimits!.windows.map((window) => ({ ...window, id: "3p-claude" })),
+        },
+      };
+      const { dispatches } = yield* runWarmIdle({ providers: [other] });
+      expect(dispatches).toHaveLength(1);
+    }),
+  );
+
+  it.effect.each([
+    {
+      name: "the thread is snoozed",
+      edit: (data: IdleCompactionRecords) => ({
+        ...data,
+        thread: { ...data.thread, snoozedUntil: at(minutes(120)) },
+      }),
+    },
+    {
+      name: "the thread is settled",
+      edit: (data: IdleCompactionRecords) => ({
+        ...data,
+        thread: { ...data.thread, settledOverride: "settled" as const },
+      }),
+    },
+    {
+      name: "a newer message is queued",
+      edit: (data: IdleCompactionRecords) => ({
+        ...data,
+        runs: [
+          ...data.runs,
+          {
+            ...data.runs[0]!,
+            id: RunId.make("run-2"),
+            ordinal: 2,
+            userMessageId: MessageId.make("message-2"),
+            status: "queued" as const,
+            startedAt: null,
+            completedAt: null,
+          },
+        ],
+      }),
+    },
+  ])("skips when $name", ({ edit }) =>
+    Effect.gen(function* () {
+      const { dispatches } = yield* runWarmIdle({ data: edit(antigravityRecords()) });
+      expect(dispatches).toEqual([]);
+    }),
+  );
+
+  it.effect("does not compact again after its own compaction, whatever size is left behind", () =>
+    Effect.gen(function* () {
+      // The /compact run completed, and the thread still reports the old, inflated size.
+      const base = antigravityRecords();
+      const compactRunId = RunId.make("run-2");
+      const compactMessageId = MessageId.make("message-2");
+      const data: IdleCompactionRecords = {
+        ...base,
+        runs: [
+          ...base.runs,
+          {
+            ...base.runs[0]!,
+            id: compactRunId,
+            ordinal: 2,
+            userMessageId: compactMessageId,
+            completedAt: at(minutes(1)),
+          },
+        ],
+        messages: [
+          ...base.messages,
+          { ...base.messages[0]!, id: compactMessageId, runId: compactRunId, text: "/compact" },
+        ],
+        providerThreads: base.providerThreads.map((providerThread) => ({
+          ...providerThread,
+          lastRunOrdinal: 2,
+        })),
+      };
+      const { dispatches } = yield* runWarmIdle({ data, completedRunId: compactRunId });
+      expect(dispatches).toEqual([]);
+    }),
+  );
+
+  it.effect("hands over to the latest run when an earlier one reports completed again", () =>
+    Effect.gen(function* () {
+      const base = antigravityRecords();
+      const laterRunId = RunId.make("run-2");
+      const laterMessageId = MessageId.make("message-2");
+      const data: IdleCompactionRecords = {
+        ...base,
+        runs: [
+          ...base.runs,
+          {
+            ...base.runs[0]!,
+            id: laterRunId,
+            ordinal: 2,
+            userMessageId: laterMessageId,
+            completedAt: at(minutes(5)),
+          },
+        ],
+        messages: [
+          ...base.messages,
+          { ...base.messages[0]!, id: laterMessageId, runId: laterRunId, text: "Keep going" },
+        ],
+        providerThreads: base.providerThreads.map((providerThread) => ({
+          ...providerThread,
+          lastRunOrdinal: 2,
+        })),
+        providerTurns: base.providerTurns.map((turn) => ({ ...turn, completedAt: at(minutes(5)) })),
+      };
+      const { dispatches } = yield* runWarmIdle({ data });
+      // One compaction, for the latest run, measured from when that run ended.
+      expect(dispatches).toEqual([
+        { commandId: "server:idle-compact:idle-thread:run-2", atMs: NOW_MS + minutes(30) },
+      ]);
+    }),
+  );
+
+  it.effect("leaves Codex threads alone and never reads their history", () =>
+    Effect.gen(function* () {
+      const base = antigravityRecords({ usedTokens: 900_000 });
+      const codex = ProviderInstanceId.make("codex");
+      const data: IdleCompactionRecords = {
+        ...base,
+        thread: { ...base.thread, providerInstanceId: codex },
+        runs: base.runs.map((run) => ({ ...run, providerInstanceId: codex })),
+        providerThreads: base.providerThreads.map((providerThread) => ({
+          ...providerThread,
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: codex,
+        })),
+      };
+      const { dispatches, historyReads } = yield* runWarmIdle({
+        data,
+        providers: [
+          antigravityProvider({ instanceId: codex, driver: ProviderDriverKind.make("codex") }),
+        ],
+      });
+      expect(dispatches).toEqual([]);
+      expect(historyReads).toBe(0);
+    }),
+  );
+});
+
+describe("Antigravity idle compaction through the real orchestrator", () => {
+  // The orchestrator judges a dispatched /compact again against the thread it finds, so a window
+  // it did not recognize would drop every automatic compaction without any error.
+  it.effect.each([
+    { name: "inside the window", atMinutes: 25, runs: 2 },
+    { name: "after the cache expired", atMinutes: 31, runs: 1 },
+    {
+      name: "when no turn reported the size",
+      atMinutes: 25,
+      runs: 1,
+      edit: (data: IdleCompactionRecords) => ({
+        ...data,
+        providerTurns: data.providerTurns.map((turn) => ({
+          ...turn,
+          turnTokenUsage: {
+            usageScope: "main_agent" as const,
+            usageStatus: "unavailable" as const,
+            hasSubagents: false,
+          },
+        })),
+      }),
+    },
+    {
+      name: "when the thread is below 20% of the window",
+      atMinutes: 25,
+      runs: 1,
+      edit: (data: IdleCompactionRecords) => ({
+        ...data,
+        providerThreads: data.providerThreads.map((providerThread) => ({
+          ...providerThread,
+          contextUsage: { usedTokens: 150_000, maxTokens: 1_000_000 },
+        })),
+      }),
+    },
+  ] as const)("starts the /compact only if it is still due: $name", (test) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const settings = { idleCompaction: "beforeCacheExpires" } as const;
+      const adapter = {
+        instanceId: antigravityInstance,
+        driver: ProviderDriverKind.make("antigravity"),
+        getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+        planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+        openSession: () => Effect.die("no provider session expected"),
+      };
+      const runtimeLayer = Layer.mergeAll(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "antigravity-idle-compaction" },
+          ProviderAdapterRegistry.layerFromAdapters([adapter] as unknown as Parameters<
+            typeof ProviderAdapterRegistry.layerFromAdapters
+          >[0]),
+          { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false, settings },
+        ),
+        ServerSettings.layerTest(settings),
+      );
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const base = antigravityRecords();
+        const data = "edit" in test ? test.edit(base) : base;
+        const attemptId = RunAttemptId.make("attempt-1");
+        const turn = { ...data.providerTurns[0]!, runAttemptId: attemptId };
+        yield* sink.write({
+          events: [
+            ...seedEventsFromRecords(
+              {
+                ...data,
+                runs: [{ ...data.runs[0]!, activeAttemptId: attemptId }],
+                providerTurns: [turn],
+              },
+              "antigravity-recheck",
+            ),
+            {
+              id: EventId.make("antigravity-recheck:attempt"),
+              type: "run-attempt.created",
+              threadId,
+              runId,
+              occurredAt: at(),
+              payload: {
+                id: attemptId,
+                runId,
+                attemptOrdinal: 1,
+                rootNodeId: turn.nodeId,
+                providerInstanceId: antigravityInstance,
+                providerThreadId,
+                providerTurnId: turn.id,
+                reason: "initial",
+                status: "completed",
+                startedAt: at(-MINUTE_MS),
+                completedAt: at(),
+              },
+            },
+          ],
+        });
+        yield* TestClock.setTime(NOW_MS + test.atMinutes * MINUTE_MS);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("server:idle-compact:idle-thread:run-1"),
+          messageId: MessageId.make("idle-compact:idle-thread:run-1"),
+          threadId,
+          text: IDLE_COMPACTION_TEXT,
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "server",
+          idleCompaction: "beforeCacheExpires",
+          dispatchMode: { type: "start_immediately" },
+        });
+        const after = yield* projections.getThreadProjection(threadId);
+        expect(after.runs).toHaveLength(test.runs);
       }).pipe(Effect.provide(runtimeLayer));
     }),
   );
