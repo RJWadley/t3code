@@ -106,6 +106,9 @@ class Fixture:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f'export const URL =\n  "{LITERAL}";\n')
         (self.repo / ".env.example").write_text("x=1\n")
+        (self.repo / "big").mkdir()
+        for i in range(300):
+            (self.repo / "big" / f"f{i}.txt").write_text(f"file {i}\n" * 20)
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-qm", "fork")
         self.fork = git(self.repo, "rev-parse", "HEAD")
@@ -128,6 +131,23 @@ class Fixture:
         )
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/"
+
+    def next_release(self, version, tree=None):
+        """Add a small fork commit and its rebased commit, and publish them as `version`."""
+        (self.repo / "big" / "f0.txt").write_text(f"changed for {version}\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", f"fork {version}")
+        self.fork = git(self.repo, "rev-parse", "HEAD")
+        (self.repo / "PATCHED").write_text("marker from patch\n")
+        (self.repo / "SECOND").write_text(version + "\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", f"rebased {version}", "--allow-empty")
+        self.tree = git(self.repo, "rev-parse", "HEAD^{tree}")
+        self.patch = subprocess.check_output(
+            ["git", "diff", "--binary", "--no-renames", self.fork, "HEAD"], cwd=self.repo
+        )
+        self.version = version
+        self.publish(version, source=self.source_text(version, tree=tree))
 
     def source_text(self, version=None, tree=None):
         return (
@@ -273,6 +293,75 @@ class FallbackTests(unittest.TestCase):
         third = self.fx.run("run", "--force")
         self.assertEqual(third.returncode, 0, third.stderr)
         self.assertTrue(self.fx.staged().exists())
+
+    def cache_objects(self):
+        out = run("git", "-C", str(self.fx.mac / "local-fallback/source.git"), "count-objects", "-v").stdout
+        counts = dict(line.split(": ") for line in out.splitlines())
+        return int(counts["count"]) + int(counts["in-pack"])
+
+    def git_shim(self, fail_times):
+        """A git that fails network fetches (those from file://) the first `fail_times` times."""
+        shim = self.root / "shim"
+        shim.mkdir(exist_ok=True)
+        counter = self.root / "network-fetches"
+        counter.write_text("0")
+        (shim / "git").write_text(
+            "#!/bin/bash\n"
+            'if [[ " $* " == *" fetch "* && " $* " == *" file://"* ]]; then\n'
+            f'  n=$(( $(cat {counter}) + 1 )); echo $n > {counter}\n'
+            f"  if (( n <= {fail_times} )); then echo 'simulated transfer failure' >&2; exit 128; fi\n"
+            "fi\n"
+            f'exec {shutil.which("git")} "$@"\n'
+        )
+        (shim / "git").chmod(0o755)
+        return {"PATH": f"{shim}:{os.environ['PATH']}", "T3_FALLBACK_FETCH_DELAY": "0"}, counter
+
+    def test_next_commit_fetches_only_the_delta(self):
+        self.assertEqual(self.fx.run("run").returncode, 0)
+        first = self.cache_objects()
+        self.assertGreaterEqual(first, 300)
+        self.fx.next_release("0.2.10")
+        result = self.fx.run("run", "--force")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.fx.staged("0.2.10").exists())
+        self.assertLessEqual(self.cache_objects() - first, 15)
+
+    def test_failed_transfer_is_retried_then_succeeds(self):
+        extra, counter = self.git_shim(fail_times=2)
+        result = self.fx.run("run", **extra)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("retrying"), 2)
+        self.assertEqual(counter.read_text().strip(), "3")
+        self.assertTrue(self.fx.staged().exists())
+
+    def test_transfer_retries_are_bounded(self):
+        extra, counter = self.git_shim(fail_times=99)
+        result = self.fx.run("run", **extra)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("after 4 attempts", result.stderr)
+        self.assertEqual(counter.read_text().strip(), "4")
+        self.assertFalse(self.fx.staged().exists())
+        # A later healthy run recovers.
+        again = self.fx.run("run", "--force")
+        self.assertEqual(again.returncode, 0, again.stderr)
+
+    def test_cached_objects_do_not_bypass_the_signed_tree(self):
+        self.assertEqual(self.fx.run("run").returncode, 0)
+        self.fx.next_release("0.2.10", tree="e" * 40)
+        result = self.fx.run("run", "--force")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match the signed tree", result.stderr)
+        self.assertFalse(self.fx.staged("0.2.10").exists())
+
+    def test_local_seed_avoids_the_network(self):
+        seed = self.fx.mac / "local-fallback" / "seed.git"
+        seed.parent.mkdir(parents=True)
+        run("git", "init", "-q", "--bare", str(seed))
+        run("git", "-C", str(seed), "fetch", "-q", "--depth=1", f"file://{self.fx.repo}", f"{self.fx.fork}:refs/heads/seed")
+        extra, counter = self.git_shim(fail_times=0)
+        result = self.fx.run("run", **extra)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(counter.read_text().strip(), "0")
 
     def test_offline_feed_is_not_an_error(self):
         self.fx.close()  # nothing listens on the feed's port any more

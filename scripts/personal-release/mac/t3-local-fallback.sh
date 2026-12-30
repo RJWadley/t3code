@@ -29,6 +29,9 @@
 #                          committed to git.
 #   T3_FALLBACK_ROOT       default ~/t3-fork
 #   T3_FALLBACK_KEEP=1     keep the disposable checkout after the run.
+#   T3_FALLBACK_FETCH_ATTEMPTS / _FETCH_DELAY  source fetch retries (default 4, 20s apart).
+#   The fork's objects are cached in ~/t3-fork/local-fallback/source.git, so each new version
+#   fetches only its delta. A bare seed.git there (holding the commit) skips a big first fetch.
 #   T3_FALLBACK_LAUNCH_CHECK=1  also launch the packaged app once (opens a window).
 set -euo pipefail
 
@@ -42,6 +45,9 @@ WORK="$ROOT/local-build"
 STATE="$ROOT/local-fallback"
 NODE="$TOOLS/node/bin/node"
 
+SOURCE_CACHE="$STATE/source.git"
+FETCH_ATTEMPTS="${T3_FALLBACK_FETCH_ATTEMPTS:-4}"
+FETCH_DELAY="${T3_FALLBACK_FETCH_DELAY:-20}"
 CHECK_INTERVAL=1500   # seconds between feed checks
 RETRY_INTERVAL=21600  # seconds before retrying a failed version
 
@@ -133,17 +139,53 @@ parse_verified() { # output of verify_release.mjs
     || die "Bad verified source fields"
 }
 
+# Keeps the fork's objects between builds, so a new version fetches only what changed
+# instead of the whole tree over a slow link. Objects here are untrusted: the signed tree
+# hash is still checked after the patch is applied.
+update_source_cache() { # fork
+  local fork="$1" cache="$SOURCE_CACHE" attempt=1
+  export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+  if [[ ! -d "$cache/objects" ]]; then
+    git init --quiet --bare "$cache"
+    git -C "$cache" config uploadpack.allowAnySHA1InWant true
+  fi
+  if git -C "$cache" cat-file -e "$fork^{commit}" 2>/dev/null; then
+    git -C "$cache" update-ref refs/cache/last "$fork"
+    return 0
+  fi
+  # An optional local seed (a bare repo holding the commit) avoids the first big download.
+  if [[ -d "$STATE/seed.git" ]]; then
+    git -C "$cache" fetch --quiet --no-tags --depth=1 "$STATE/seed.git" "$fork" 2>/dev/null || true
+    if git -C "$cache" cat-file -e "$fork^{commit}" 2>/dev/null; then
+      git -C "$cache" update-ref refs/cache/last "$fork"
+      return 0
+    fi
+  fi
+  while ! git -C "$cache" -c http.version=HTTP/1.1 -c http.lowSpeedLimit=20000 -c http.lowSpeedTime=60 \
+      fetch --quiet --no-tags --depth=1 "$GIT_URL" "$fork"; do
+    (( attempt < FETCH_ATTEMPTS )) || die "Could not fetch $fork after $attempt attempts"
+    log "Fetch attempt $attempt failed; retrying in ${FETCH_DELAY}s."
+    attempt=$((attempt + 1))
+    sleep "$FETCH_DELAY"
+  done
+  [[ "$(git -C "$cache" rev-parse 'FETCH_HEAD^{commit}')" == "$fork" ]] || die "Fetched commit is not $fork"
+  # The previous tip lets the next fetch negotiate and skip everything already here.
+  git -C "$cache" update-ref refs/cache/last "$fork"
+  git -C "$cache" gc --auto --quiet || true
+}
+
 # Mirrors the personal-build checkout plus .github/actions/personal-source.
 reconstruct_tree() { # checkout patch fork tree
   local checkout="$1" patch="$2" fork="$3" tree="$4"
   mkdir -p "$checkout"
   (
     set -e
+    update_source_cache "$fork"
     cd "$checkout"
     export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
     git init --quiet .
     git config core.hooksPath /dev/null
-    git remote add origin "$GIT_URL"
+    git remote add origin "$SOURCE_CACHE"
     git fetch --quiet --no-tags --depth=1 origin "$fork"
     [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$fork" ]] || die "Fetched commit is not $fork"
     git sparse-checkout set --no-cone '/*' '!/.repos/'
