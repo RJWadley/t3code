@@ -1,9 +1,9 @@
 // Starts a resource-monitor binary and checks its `hello` line, as verify_windows does.
 //   node rm-hello.mjs <binary> <expected-arch>
-import { spawn } from "node:child_process";
+import * as NodeChildProcess from "node:child_process";
 
 const [binary, expectedArch] = process.argv.slice(2);
-const monitor = spawn(binary, { stdio: ["pipe", "pipe", "inherit"] });
+const monitor = NodeChildProcess.spawn(binary, { stdio: ["pipe", "pipe", "inherit"] });
 monitor.stdout.setEncoding("utf8");
 let output = "";
 const exited = new Promise((resolve) => monitor.on("close", resolve));
