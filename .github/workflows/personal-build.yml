@@ -340,7 +340,8 @@ jobs:
       matrix:
         include:
           - label: macOS arm64
-            runner: macos-26
+            # Use the older Apple Silicon image while macOS 26 runners are capacity constrained.
+            runner: macos-15
             platform: mac
             arch: arm64
             target: dmg
