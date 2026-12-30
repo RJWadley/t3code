@@ -337,6 +337,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
+      fail-fast: false
       matrix:
         include:
           - label: macOS arm64
@@ -890,7 +891,9 @@ jobs:
   # Native checks for the Windows build, which cannot run on the Linux build host.
   verify_windows:
     name: Verify Windows x64
-    if: ${{ inputs.desktop }}
+    # A cancelled Mac runner still leaves a Windows artifact to test. Assembly
+    # continues to require the entire build, including the Mac job, to succeed.
+    if: ${{ always() && inputs.desktop && needs.desktop.result != 'skipped' }}
     needs: [desktop]
     runs-on: windows-2025
     timeout-minutes: 15
