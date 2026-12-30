@@ -554,6 +554,170 @@ describe("MessagesTimeline work rows", () => {
     expect(screen.text()).toContain("Interim findings");
   });
 
+  it("shows two folds around a steer and both answers through streaming, settling and a reload", async () => {
+    const runId = RunId.make("steered-run");
+    const item = (type: string, fields: Record<string, unknown> = {}) =>
+      ({ item: { type, status: "completed", ...fields } }) as never;
+    const reply = (id: string, text: string, streaming = false) =>
+      ({
+        ...message(text, { role: "assistant", runId, streaming }, id),
+        projectedItem: item("assistant_message", { phase: "final_answer" }),
+      }) as Entry;
+    const steer = (pending: boolean) =>
+      ({
+        ...message("Also check the docs", { runId, inputIntent: "steer" }, "steer"),
+        projectedItem: item("user_message", { status: pending ? "pending" : "completed" }),
+      }) as Entry;
+    const prompt = message("Fix the build", { runId, inputIntent: "turn_start" }, "prompt");
+    const before = work("work-before", { runId, label: "Ran lint", tone: "tool" });
+    // The agent's first answer was still streaming when the steer was sent, and it finished
+    // before the agent read the steer.
+    const answered = [prompt, before, reply("final-1", "Build fixed.")];
+    const readAfter = (streaming: boolean): Entry[] => [
+      ...answered,
+      steer(false),
+      work("work-after", { runId, label: "Ran docs check", tone: "tool" }),
+      reply("final-2", "Docs checked.", streaming),
+    ];
+    const run = (status: "running" | "completed") => ({
+      runId,
+      status,
+      startedAt: CREATED_AT,
+      completedAt: status === "running" ? null : CREATED_AT,
+    });
+    const live = {
+      ...baseProps(),
+      isWorking: true,
+      runningRunId: runId,
+      latestRun: run("running"),
+    };
+    const settled = { ...baseProps(), latestRun: run("completed") };
+    const order = (screen: { text: () => string }, ...texts: string[]) => {
+      const at = texts.map((text) => screen.text().indexOf(text));
+      expect(
+        at.every((index) => index >= 0),
+        texts.join(" < "),
+      ).toBe(true);
+      expect(at).toEqual(at.toSorted((a, b) => a - b));
+    };
+
+    await using screen = await renderElement(
+      <MessagesTimeline
+        {...live}
+        timelineEntries={[
+          ...answered.slice(0, 2),
+          reply("final-1", "Build fixed.", true),
+          steer(true),
+        ]}
+      />,
+    );
+    // Streaming, then complete, with the steer still unread: the work is still being done.
+    expect(screen.buttons(/^Worked for/)).toHaveLength(0);
+    order(screen, "Fix the build", "Build fixed.", "Also check the docs");
+    await screen.rerender(
+      <MessagesTimeline {...live} timelineEntries={[...answered, steer(true)]} />,
+    );
+    expect(screen.buttons(/^Worked for/)).toHaveLength(0);
+    order(screen, "Fix the build", "Build fixed.", "Also check the docs");
+
+    // Read: the work before it folds while the second answer streams, and both answers stay.
+    await screen.rerender(<MessagesTimeline {...live} timelineEntries={readAfter(true)} />);
+    expect(screen.buttons(/^Worked for/)).toHaveLength(1);
+    expect(screen.text()).not.toContain("Ran lint");
+    order(
+      screen,
+      "Fix the build",
+      "Worked for",
+      "Build fixed.",
+      "Also check the docs",
+      "Docs checked.",
+    );
+
+    // Settled, and opened fresh as after a reload: the same two folds around the same rows.
+    for (const open of [
+      () => screen.rerender(<MessagesTimeline {...settled} timelineEntries={readAfter(false)} />),
+      async () => {
+        await using fresh = await renderElement(
+          <MessagesTimeline {...settled} timelineEntries={readAfter(false)} />,
+        );
+        expect(fresh.buttons(/^Worked for/)).toHaveLength(1);
+        expect(fresh.buttons(/^Continued for/)).toHaveLength(1);
+        expect(fresh.text()).not.toContain("Ran docs check");
+        order(
+          fresh,
+          "Fix the build",
+          "Worked for",
+          "Build fixed.",
+          "Also check the docs",
+          "Continued for",
+          "Docs checked.",
+        );
+      },
+    ]) {
+      await open();
+    }
+    expect(screen.buttons(/^Worked for/)).toHaveLength(1);
+    expect(screen.buttons(/^Continued for/)).toHaveLength(1);
+    expect(screen.text()).not.toContain("Ran lint");
+    expect(screen.text()).not.toContain("Ran docs check");
+    order(
+      screen,
+      "Fix the build",
+      "Worked for",
+      "Build fixed.",
+      "Also check the docs",
+      "Continued for",
+      "Docs checked.",
+    );
+  });
+
+  it("folds a reply a context reminder cut off mid-sentence and keeps the complete restart", async () => {
+    const runId = RunId.make("reminded-run");
+    const answer = (id: string, text: string, status: "interrupted" | "completed") =>
+      ({
+        ...message(text, { role: "assistant", runId }, id),
+        projectedItem: { item: { type: "assistant_message", phase: "final_answer", status } },
+      }) as unknown as Entry;
+    const notice = {
+      type: "notification",
+      status: "completed",
+      source: { kind: "system" },
+      outcome: "updated",
+      summary: "Context at 70% of budget",
+    };
+    const entries = [
+      message("Research it", { runId, inputIntent: "turn_start" }, "prompt"),
+      work("work-step", { runId, label: "Ran search", tone: "tool" }),
+      answer("fragment", "Google Messages implements", "interrupted"),
+      work("reminder", {
+        runId,
+        label: "Context at 70% of budget",
+        tone: "info",
+        itemType: "notification",
+        structuredPayload: notice,
+        projectedItem: { item: notice },
+      }),
+      answer("restart", "Google Messages has a dedicated reaction handler.", "completed"),
+    ];
+    const props = {
+      ...baseProps(),
+      latestRun: {
+        runId,
+        status: "completed" as const,
+        startedAt: CREATED_AT,
+        completedAt: CREATED_AT,
+      },
+    };
+    await using screen = await renderElement(
+      <MessagesTimeline {...props} timelineEntries={entries} />,
+    );
+    expect(screen.text()).toContain("Google Messages has a dedicated reaction handler.");
+    expect(screen.text()).toContain("Context at 70% of budget");
+    expect(screen.text()).not.toContain("Google Messages implements");
+    await click(screen.button(/^Worked for/));
+    expect(screen.text()).toContain("Google Messages implements");
+  });
+
   it("pins the live end immediately when the timeline narrows or shrinks during a turn", async () => {
     const props = { ...baseProps(), isWorking: true };
     const runId = RunId.make("live-run");

@@ -3,6 +3,7 @@ import { type M, mSource, msg, plural, part } from "gt-react";
 import {
   selectRetainedTurnFoldAssistantIds,
   selectSupersededTurnFoldUpdateIds,
+  selectTurnFoldFinalAnswerIds,
   turnItemFoldReplyEntry,
   wakeFoldTargets,
   type TurnFoldReplyEntry,
@@ -885,16 +886,20 @@ interface SupersededAttemptFold {
 function retainedAssistantReplyEntryIds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
 ): ReadonlySet<string> {
-  const replyEntryIds = new Set<string>();
+  const replyEntryIds = new Set(
+    selectTurnFoldFinalAnswerIds(
+      timelineEntries.flatMap((entry): TurnFoldReplyEntry[] => {
+        if (entry.kind !== "message") return [];
+        if (entry.message.role === "user") {
+          return timelineEntryIsSteer(entry) ? [steerFoldReplyEntry(entry)] : [];
+        }
+        const reply = timelineEntryToTurnFoldReplyEntry(entry);
+        return reply === null ? [] : [reply];
+      }),
+    ),
+  );
   const lastOutputByAttemptId = new Map<RunAttemptId, TimelineEntry>();
   for (const entry of timelineEntries) {
-    if (
-      entry.kind === "message" &&
-      entry.projectedItem?.item.type === "assistant_message" &&
-      entry.projectedItem.item.phase === "final_answer"
-    )
-      replyEntryIds.add(entry.id);
-
     if (
       entry.attempt?.status !== "superseded" ||
       (entry.kind === "message" && entry.message.role === "user") ||
@@ -1076,6 +1081,12 @@ export function timelineEntryStartsResponse(entry: TimelineEntry): boolean {
   );
 }
 
+function steerFoldReplyEntry(entry: TimelineEntry): TurnFoldReplyEntry {
+  return entry.kind === "message" && entry.message.createdBy === "user"
+    ? { kind: "steer", byUser: true }
+    : { kind: "steer" };
+}
+
 function timelineEntryEnd(entry: TimelineEntry): string {
   if (entry.kind === "message") return entry.message.updatedAt;
   // Work cut short by Stop or a restart ends when it stopped, not when it started.
@@ -1210,6 +1221,7 @@ function timelineEntryToTurnFoldReplyEntry(entry: TimelineEntry): TurnFoldReplyE
       hasAttachments: (entry.message.attachments?.length ?? 0) > 0,
       phase: assistantItem?.phase,
       delivery: assistantItem?.delivery,
+      ...(assistantItem?.status === "interrupted" ? { interrupted: true as const } : {}),
     };
   }
   if (entry.kind === "work") {
@@ -1368,6 +1380,25 @@ function turnGroupIsStreaming(group: TurnGroup): boolean {
   return group.entries.some((entry) => entry.kind === "message" && entry.message.streaming);
 }
 
+function timelineEntryIsInFlight(entry: TimelineEntry): boolean {
+  if (entry.kind === "message") return entry.message.streaming === true;
+  const item =
+    entry.kind === "work"
+      ? entry.entry.projectedItem?.item
+      : entry.kind === "event"
+        ? entry.projectedItem.item
+        : undefined;
+  if (item?.type === "reasoning") return false;
+  if (item !== undefined) {
+    return item.status === "running" || item.status === "pending" || item.status === "waiting";
+  }
+  return (
+    entry.kind === "work" &&
+    entry.entry.itemType !== "reasoning" &&
+    entry.entry.toolLifecycleStatus === "inProgress"
+  );
+}
+
 /**
  * Replies the shared fold rules keep visible in settled turns, with `answerIds`
  * that no newer update replaced. Pass the entries before tool visibility
@@ -1391,18 +1422,25 @@ function deriveFoldReplies(
   );
   const retained = new Set(answerIds);
   for (const group of groupsByRunId.values()) {
-    if (turnGroupIsStreaming(group)) continue;
-    const steerIndexes = new Set(group.steerSegments.map((segment) => segment.startIndex));
+    // A streaming turn keeps only the work before its last steer, which that steer closed.
+    const settledLength = turnGroupIsStreaming(group)
+      ? (group.steerSegments.at(-1)?.startIndex ?? 0)
+      : group.entries.length;
+    if (settledLength === 0) continue;
+    const steerSegmentsByIndex = new Map(
+      group.steerSegments.map((segment) => [segment.startIndex, segment.steer]),
+    );
     const wakeIndexes = foldBackgroundUpdates
       ? group.wakeNoticeIndexes
       : new Set(group.wakeSegments.map((segment) => segment.startIndex));
     const replies: TurnFoldReplyEntry[] = [];
-    for (let index = 0; index <= group.entries.length; index += 1) {
-      if (steerIndexes.has(index)) replies.push({ kind: "steer" });
+    for (let index = 0; index <= settledLength; index += 1) {
+      const steer = steerSegmentsByIndex.get(index);
+      if (steer !== undefined) replies.push(steerFoldReplyEntry(steer));
       if (wakeIndexes.has(index)) {
         replies.push({ kind: foldBackgroundUpdates ? "background-wake" : "wake" });
       }
-      const entry = group.entries[index];
+      const entry = index < settledLength ? group.entries[index] : undefined;
       const reply = entry === undefined ? null : timelineEntryToTurnFoldReplyEntry(entry);
       if (reply !== null) replies.push(reply);
     }
@@ -1508,30 +1546,45 @@ function deriveTurnFolds(input: {
 
   const foldsByAnchorEntryId = new Map<string, TurnFold>();
   for (const [runId, group] of groupsByRunId) {
+    // A stopped run stays itemized only until a newer run starts.
     if (
-      input.unfoldedRunIds.has(runId) ||
-      // A stopped run stays itemized only until a newer run starts.
-      (interruptedRunIds.has(runId) &&
-        (input.latestRun === null || input.latestRun.runId === runId)) ||
-      (input.runlessWorkActive && runId === runlessKey)
+      interruptedRunIds.has(runId) &&
+      (input.latestRun === null || input.latestRun.runId === runId)
     ) {
       continue;
     }
-    if (turnGroupIsStreaming(group)) {
-      continue;
-    }
-    const hiddenEntryIds = new Set<string>();
-    const terminalEntry = group.entries.findLast(
-      (entry): entry is Extract<TimelineEntry, { kind: "message" }> =>
-        entry.kind === "message" && input.terminalAssistantMessageIds.has(entry.message.id),
-    );
-    const terminalEntryIndex = terminalEntry
-      ? group.entries.indexOf(terminalEntry)
+    // A turn still answering folds only what its last steer closed. The steer moved the agent
+    // on, so that work is as settled as a finished turn's; the segment after it stays live.
+    const live =
+      input.unfoldedRunIds.has(runId) ||
+      (input.runlessWorkActive && runId === runlessKey) ||
+      turnGroupIsStreaming(group);
+    const settledLength = live
+      ? (group.steerSegments.at(-1)?.startIndex ?? 0)
       : group.entries.length;
+    if (settledLength === 0) continue;
+    const settledEntries = live ? group.entries.slice(0, settledLength) : group.entries;
+    const steerSegments = live ? group.steerSegments.slice(0, -1) : group.steerSegments;
+    const wakeSegments = group.wakeSegments.filter((segment) => segment.startIndex < settledLength);
+    const hiddenEntryIds = new Set<string>();
+    const terminalEntry = live
+      ? undefined
+      : settledEntries.findLast(
+          (entry): entry is Extract<TimelineEntry, { kind: "message" }> =>
+            entry.kind === "message" && input.terminalAssistantMessageIds.has(entry.message.id),
+        );
+    const terminalEntryIndex = terminalEntry
+      ? settledEntries.indexOf(terminalEntry)
+      : settledEntries.length;
     // Folded dividers lose their place in the turn, so only the latest stays visible.
-    const visibleCompactionId = group.entries.findLast(timelineEntryIsCompaction)?.id;
-    for (const [index, entry] of group.entries.entries()) {
+    const visibleCompactionId = settledEntries.findLast(timelineEntryIsCompaction)?.id;
+    for (const [index, entry] of settledEntries.entries()) {
       if (entry === terminalEntry) {
+        continue;
+      }
+      // Work still running or streaming stays in view, even from before the steer. A superseded
+      // attempt already folds on its own while the run is live.
+      if (live && (timelineEntryIsInFlight(entry) || entry.attempt?.status === "superseded")) {
         continue;
       }
       const isCompaction = timelineEntryIsCompaction(entry);
@@ -1572,12 +1625,12 @@ function deriveTurnFolds(input: {
           !completedWakeIds.has(entry.id) &&
           !timelineEntryIsCompaction(entry),
       );
-    if (!hidesNonCompactionWork(group.entries)) {
+    if (!hidesNonCompactionWork(settledEntries)) {
       continue;
     }
 
-    const firstEntry = group.entries[0];
-    const lastEntry = group.entries.at(-1);
+    const firstEntry = settledEntries[0];
+    const lastEntry = settledEntries.at(-1);
     if (!firstEntry || !lastEntry) {
       continue;
     }
@@ -1589,7 +1642,7 @@ function deriveTurnFolds(input: {
     // terminal message — take whichever ended last. A subagent card after it was
     // spawned by background work once the turn settled, so it adds no turn time.
     const lateSubagentIds = new Set(
-      group.entries.flatMap((entry, index) =>
+      settledEntries.flatMap((entry, index) =>
         index > terminalEntryIndex &&
         entry.kind === "event" &&
         entry.projectedItem.item.type === "subagent"
@@ -1598,7 +1651,7 @@ function deriveTurnFolds(input: {
       ),
     );
     const lastTurnEntry =
-      group.entries.findLast((entry) => !lateSubagentIds.has(entry.id)) ?? lastEntry;
+      settledEntries.findLast((entry) => !lateSubagentIds.has(entry.id)) ?? lastEntry;
     const stoppedAt = stoppedAtByRunId.get(runId) ?? null;
     const lastWorkEnd = timelineEntryEnd(lastTurnEntry);
     const lastEntryEnd = maxIsoTimestamp(lastWorkEnd, stoppedAt) ?? lastWorkEnd;
@@ -1609,9 +1662,9 @@ function deriveTurnFolds(input: {
     // Wake runs folded into this turn count their own time, not the wait before them.
     const runSpans = [
       { runId, startIndex: 0, start: group.startBoundary ?? firstStart },
-      ...group.wakeSegments.map((segment) => ({
+      ...wakeSegments.map((segment) => ({
         ...segment,
-        start: group.entries[segment.startIndex]?.createdAt ?? firstEntry.createdAt,
+        start: settledEntries[segment.startIndex]?.createdAt ?? firstEntry.createdAt,
       })),
     ];
     const elapsedMs = runSpans.reduce<number | null>((total, span, index) => {
@@ -1624,7 +1677,7 @@ function deriveTurnFolds(input: {
               span.start,
               nextStartIndex === undefined
                 ? turnEnd
-                : (group.entries
+                : (settledEntries
                     .slice(span.startIndex, nextStartIndex)
                     .filter((entry) => !lateSubagentIds.has(entry.id))
                     .map(timelineEntryEnd)
@@ -1647,7 +1700,7 @@ function deriveTurnFolds(input: {
     // so each segment opens on its own.
     const segmentHiddenIds = (entries: ReadonlyArray<TimelineEntry>) =>
       new Set(entries.flatMap((entry) => (hiddenEntryIds.has(entry.id) ? [entry.id] : [])));
-    const firstSegment = group.entries.slice(0, group.steerSegments[0]?.startIndex);
+    const firstSegment = settledEntries.slice(0, steerSegments[0]?.startIndex);
     foldsByAnchorEntryId.set(group.anchorEntryId, {
       runId,
       anchorEntryId: group.anchorEntryId,
@@ -1656,8 +1709,8 @@ function deriveTurnFolds(input: {
       entryIds: new Set(firstSegment.map((entry) => entry.id)),
       label,
     });
-    for (const [index, { startIndex, steer }] of group.steerSegments.entries()) {
-      const entries = group.entries.slice(startIndex, group.steerSegments[index + 1]?.startIndex);
+    for (const [index, { startIndex, steer }] of steerSegments.entries()) {
+      const entries = settledEntries.slice(startIndex, steerSegments[index + 1]?.startIndex);
       const anchorEntry = entries[0];
       if (anchorEntry === undefined || !hidesNonCompactionWork(entries)) continue;
       const segmentMs = computeElapsedMs(
@@ -1667,7 +1720,7 @@ function deriveTurnFolds(input: {
           .map(timelineEntryEnd)
           .reduce<string | null>(
             maxIsoTimestamp,
-            index === group.steerSegments.length - 1 ? stoppedAt : null,
+            index === steerSegments.length - 1 ? stoppedAt : null,
           ) ?? steer.createdAt,
       );
       foldsByAnchorEntryId.set(anchorEntry.id, {
@@ -2192,8 +2245,23 @@ export function deriveMessagesTimelineRows(
     entry.toolLifecycleStatus === "inProgress" &&
     (entry.runId == null ? runlessWorkActive : entry.runId === unsettledRunId);
 
+  // Once the work before the last steer has folded, the live header sits under that steer, where
+  // the settled "Continued for" row will land.
+  const liveSteerId =
+    unsettledRunId !== null &&
+    [...foldsByAnchorEntryId.values()].some(
+      (fold) => fold.runId === unsettledRunId || fold.runId.startsWith(`${unsettledRunId}:steer:`),
+    )
+      ? turnGroups?.groupsByRunId.get(unsettledRunId)?.steerSegments.at(-1)?.steer.id
+      : undefined;
+  const liveSteerIndex =
+    liveSteerId === undefined
+      ? -1
+      : timelineEntries.findIndex((timelineEntry) => timelineEntry.id === liveSteerId);
   const activeTurnHeaderIndex = input.isWorking
-    ? lastResponseBoundaryIndex(timelineEntries) + 1
+    ? liveSteerIndex >= 0
+      ? liveSteerIndex + 1
+      : lastResponseBoundaryIndex(timelineEntries) + 1
     : timelineEntries.length;
 
   const agentDisclosures = new Map<string, AgentDisclosure>();

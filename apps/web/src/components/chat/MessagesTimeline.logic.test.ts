@@ -663,6 +663,258 @@ describe("deriveMessagesTimelineRows", () => {
     ]);
   });
 
+  describe("a steer inside a turn that is still answering", () => {
+    const runId = RunId.make("live-steered-run");
+    const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+    const message = (
+      id: string,
+      second: number,
+      role: "user" | "assistant",
+      options: {
+        readonly intent?: "turn_start" | "steer";
+        readonly phase?: "final_answer";
+        readonly text?: string;
+        readonly streaming?: boolean;
+        readonly status?: "pending" | "completed" | "interrupted";
+        readonly createdBy?: "user" | "agent";
+      } = {},
+    ): TimelineEntry => ({
+      kind: "message",
+      id,
+      createdAt: time(second),
+      message: {
+        id: MessageId.make(id),
+        role,
+        text: options.text ?? id,
+        runId,
+        ...(options.intent ? { inputIntent: options.intent } : {}),
+        ...(options.createdBy ? { createdBy: options.createdBy } : {}),
+        createdAt: time(second),
+        updatedAt: time(second),
+        streaming: options.streaming ?? false,
+      },
+      projectedItem: {
+        item: {
+          type: role === "user" ? "user_message" : "assistant_message",
+          status: options.status ?? "completed",
+          ...(options.phase ? { phase: options.phase } : {}),
+        },
+      } as never,
+    });
+    const work = (id: string, second: number, running = false): TimelineEntry => ({
+      kind: "work",
+      id,
+      createdAt: time(second),
+      entry: {
+        id,
+        createdAt: time(second),
+        runId,
+        label: "Ran command",
+        tone: "tool",
+        ...(running ? { toolLifecycleStatus: "inProgress" as const } : {}),
+        projectedItem: {
+          item: { type: "command_execution", status: running ? "running" : "completed" },
+        } as never,
+      },
+    });
+    const rowIds = (
+      timelineEntries: ReadonlyArray<TimelineEntry>,
+      state: "answering" | "settled",
+      expandedRunIds: ReadonlySet<RunId> = new Set(),
+    ) =>
+      deriveMessagesTimelineRows({
+        timelineEntries,
+        latestRun: {
+          runId,
+          status: state === "answering" ? "running" : "completed",
+          startedAt: time(0),
+          completedAt: state === "answering" ? null : time(60),
+        },
+        runningRunId: state === "answering" ? runId : null,
+        isWorking: state === "answering",
+        expandedRunIds,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      }).map((row) => row.id);
+    const segmentKey = (steerId: string) => RunId.make(`${runId}:steer:${steerId}`);
+
+    // The work before the steer folds exactly as it does once the turn settles; only the
+    // segment after the steer stays live.
+    it("folds the work before a read steer while the reply streams, as it does once settled", () => {
+      const turn = (streaming: boolean) => [
+        message("prompt", 0, "user", { intent: "turn_start" }),
+        message("step-1", 2, "assistant", { text: "Looking at the failing test." }),
+        work("work-before-steer", 4),
+        message("steer", 10, "user", { intent: "steer" }),
+        work("work-after-steer", 15),
+        message("final", 30, "assistant", { streaming }),
+      ];
+      const settled = rowIds(turn(false), "settled");
+      expect(settled).toEqual([
+        "prompt",
+        `turn-fold:${runId}`,
+        "steer",
+        `turn-fold:${segmentKey("steer")}`,
+        "final",
+      ]);
+      const answering = rowIds(turn(true), "answering");
+      expect(answering.slice(0, 3)).toEqual(["prompt", `turn-fold:${runId}`, "steer"]);
+      // The live row takes the steer's own segment, right under the steer.
+      expect(answering[3]).toBe("working-indicator-row");
+      expect(answering).not.toContain("step-1");
+      expect(answering).not.toContain("work-before-steer");
+      expect(answering.at(-1)).toBe("final");
+      // Opening the fold shows what it holds, in order.
+      expect(rowIds(turn(true), "answering", new Set([runId])).slice(0, 5)).toEqual([
+        "prompt",
+        `turn-fold:${runId}`,
+        "step-1",
+        "work-before-steer",
+        "steer",
+      ]);
+    });
+
+    it("folds every segment before the latest steer and keeps the last one live", () => {
+      const ids = rowIds(
+        [
+          message("prompt", 0, "user", { intent: "turn_start" }),
+          work("work-1", 4),
+          message("steer-1", 10, "user", { intent: "steer" }),
+          work("work-2", 15),
+          message("steer-2", 20, "user", { intent: "steer" }),
+          work("work-3", 25),
+          message("tail", 30, "assistant", { streaming: true }),
+        ],
+        "answering",
+      );
+      expect(ids.slice(0, 6)).toEqual([
+        "prompt",
+        `turn-fold:${runId}`,
+        "steer-1",
+        `turn-fold:${segmentKey("steer-1")}`,
+        "steer-2",
+        "working-indicator-row",
+      ]);
+      expect(ids).not.toContain("work-1");
+      expect(ids).not.toContain("work-2");
+      expect(ids.at(-1)).toBe("tail");
+    });
+
+    it("keeps a final answer a steer arrived behind, then folds what followed it", () => {
+      const turn = (streaming: boolean) => [
+        message("prompt", 0, "user", { intent: "turn_start" }),
+        work("work-before-final", 4),
+        message("final-1", 10, "assistant", { phase: "final_answer", text: "Done." }),
+        // Read only after the first answer finished, so it sits behind that answer.
+        message("steer", 12, "user", { intent: "steer" }),
+        work("work-for-steer", 15),
+        message("final-2", 30, "assistant", { phase: "final_answer", streaming }),
+      ];
+      const answering = rowIds(turn(true), "answering");
+      expect(answering.slice(0, 5)).toEqual([
+        "prompt",
+        `turn-fold:${runId}`,
+        "final-1",
+        "steer",
+        "working-indicator-row",
+      ]);
+      expect(answering.at(-1)).toBe("final-2");
+      expect(rowIds(turn(false), "settled")).toEqual([
+        "prompt",
+        `turn-fold:${runId}`,
+        "final-1",
+        "steer",
+        `turn-fold:${segmentKey("steer")}`,
+        "final-2",
+      ]);
+    });
+
+    it("folds a reply a context reminder cut off, and keeps one a person's steer cut off", () => {
+      const reminder: TimelineEntry = {
+        kind: "work",
+        id: "reminder",
+        createdAt: time(11),
+        entry: {
+          id: "reminder",
+          createdAt: time(11),
+          runId,
+          label: "Context at 70% of budget",
+          tone: "info",
+          itemType: "notification",
+          projectedItem: { item: { type: "notification", status: "completed" } } as never,
+        },
+      };
+      const fragment = message("fragment", 10, "assistant", {
+        phase: "final_answer",
+        status: "interrupted",
+      });
+      const restart = message("restart", 20, "assistant", { phase: "final_answer" });
+      const sequence = (cutBy: TimelineEntry) => [
+        message("prompt", 0, "user", { intent: "turn_start" }),
+        work("work", 4),
+        fragment,
+        cutBy,
+        restart,
+      ];
+      // The reminder cut the reply off and a complete one restarted: the fragment waits in the fold.
+      expect(rowIds(sequence(reminder), "settled")).toEqual([
+        "prompt",
+        `turn-fold:${runId}`,
+        "reminder",
+        "restart",
+      ]);
+      expect(rowIds(sequence(reminder), "settled", new Set([runId]))).toContain("fragment");
+      // An agent's steer is not a person reading the reply and steering.
+      expect(
+        rowIds(
+          sequence(message("steer", 11, "user", { intent: "steer", createdBy: "agent" })),
+          "settled",
+        ),
+      ).not.toContain("fragment");
+      // A person's steer cut it off after they read it, so it stays, beside the reply to the steer.
+      expect(
+        rowIds(
+          sequence(message("steer", 11, "user", { intent: "steer", createdBy: "user" })),
+          "settled",
+        ),
+      ).toEqual(["prompt", `turn-fold:${runId}`, "fragment", "steer", "restart"]);
+      // Nothing replaced it: it is the answer.
+      expect(rowIds(sequence(reminder).slice(0, 4), "settled")).toContain("fragment");
+    });
+
+    it("leaves work alone until the steer is read, and work that is still running in view", () => {
+      // An unread steer waits below the work the agent is still doing.
+      const unread = rowIds(
+        [
+          message("prompt", 0, "user", { intent: "turn_start" }),
+          work("work-1", 4),
+          message("steer", 10, "user", { intent: "steer", status: "pending" }),
+          work("work-2", 15),
+        ],
+        "answering",
+      );
+      expect(unread.some((id) => id.startsWith("turn-fold:"))).toBe(false);
+      expect(unread).toEqual(["prompt", "working-indicator-row", "live-activity-row", "steer"]);
+      // A command that began before the steer and still runs is not hidden by its fold.
+      const running = rowIds(
+        [
+          message("prompt", 0, "user", { intent: "turn_start" }),
+          work("done-before-steer", 3),
+          work("running-before-steer", 4, true),
+          message("steer", 10, "user", { intent: "steer" }),
+          work("work-after-steer", 15),
+        ],
+        "answering",
+      );
+      expect(running.slice(0, 4)).toEqual([
+        "prompt",
+        `turn-fold:${runId}`,
+        "work-live:running-before-steer",
+        "steer",
+      ]);
+    });
+  });
+
   it("keeps the previous turn folded while a newly sent message awaits its turn", () => {
     const rows = deriveMessagesTimelineRows({
       timelineEntries: [

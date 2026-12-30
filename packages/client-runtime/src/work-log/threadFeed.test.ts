@@ -1647,6 +1647,286 @@ describe("buildThreadFeed", () => {
     );
   });
 
+  describe("a steer inside a run that is still answering", () => {
+    const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+    const said = (
+      id: string,
+      second: number,
+      options: {
+        readonly phase?: "final_answer";
+        readonly text?: string;
+        readonly streaming?: boolean;
+        readonly status?: "interrupted";
+      } = {},
+    ) => ({
+      ...assistantMessage(at(second)),
+      ...base(id, at(second), second),
+      ...(options.status ? { status: options.status } : {}),
+      messageId: MessageId.make(id),
+      text: options.text ?? id,
+      streaming: options.streaming ?? false,
+      ...(options.phase ? { phase: options.phase } : {}),
+    });
+    const ran = (id: string, second: number, running = false) => ({
+      ...command(at(second)),
+      ...base(id, at(second), second),
+      ...(running ? { status: "running" as const, completedAt: null } : {}),
+    });
+    const steered = (
+      id: string,
+      second: number,
+      status: "pending" | "completed" = "completed",
+    ) => ({
+      ...userMessage(at(second)),
+      ...base(id, at(second), second),
+      messageId: MessageId.make(id),
+      inputIntent: "steer" as const,
+      status,
+    });
+    const prompt = () => ({ ...userMessage(at(0)), ...base("prompt", at(0), 0) });
+    const present = (
+      items: ReadonlyArray<OrchestrationV2TurnItem>,
+      state: "answering" | "settled",
+      cache?: ThreadFeedCache,
+      expanded: ReadonlySet<RunId> = new Set(),
+    ) =>
+      deriveThreadFeedPresentation(
+        buildThreadFeed(
+          items.map((item, position) => projected(item, position)),
+          cache === undefined ? undefined : { cache },
+        ),
+        {
+          runId,
+          status: state === "answering" ? "running" : "completed",
+          startedAt: at(0),
+          completedAt: state === "answering" ? null : at(60),
+        },
+        expanded,
+        new Set(),
+        state === "answering" ? at(0) : null,
+        false,
+        cache,
+      );
+    const ids = (rows: ReadonlyArray<ThreadFeedEntry>) =>
+      rows.map((row) => (row.type === "message" ? row.id : row.type));
+    const foldIds = (rows: ReadonlyArray<ThreadFeedEntry>) =>
+      rows.flatMap((row) => (row.type === "run-fold" ? [row.id] : []));
+
+    it("folds the work before a read steer while the reply streams, as it does once settled", () => {
+      const turn = (streaming: boolean) => [
+        prompt(),
+        said("step-1", 2, { text: "Looking at the failing test." }),
+        ran("work-before-steer", 4),
+        steered("steer", 10),
+        ran("work-after-steer", 15),
+        said("final", 30, { streaming }),
+      ];
+      const settled = present(turn(false), "settled");
+      expect(ids(settled)).toEqual(["message-user", "run-fold", "steer", "run-fold", "final"]);
+      const answering = present(turn(true), "answering");
+      // Only the segment after the steer is live, under the row the settled run folds into.
+      expect(ids(answering)).toEqual([
+        "message-user",
+        "run-fold",
+        "steer",
+        "run-fold",
+        "activity-group",
+        "final",
+      ]);
+      expect(foldIds(answering)).toEqual(foldIds(settled));
+      expect(answering[3]).toMatchObject({ label: "Working", workingSince: at(10) });
+      // Opening the fold shows what it holds, in order.
+      const open = present(turn(true), "answering", undefined, new Set([runId]));
+      expect(ids(open).slice(0, 5)).toEqual([
+        "message-user",
+        "run-fold",
+        "step-1",
+        "activity-group",
+        "steer",
+      ]);
+    });
+
+    it("folds every segment before the latest steer and keeps the last one live", () => {
+      const rows = present(
+        [
+          prompt(),
+          ran("work-1", 4),
+          steered("steer-1", 10),
+          ran("work-2", 15),
+          steered("steer-2", 20),
+          ran("work-3", 25),
+          said("tail", 30, { streaming: true }),
+        ],
+        "answering",
+      );
+      expect(ids(rows).slice(0, 6)).toEqual([
+        "message-user",
+        "run-fold",
+        "steer-1",
+        "run-fold",
+        "steer-2",
+        "run-fold",
+      ]);
+      expect(rows[5]).toMatchObject({ label: "Working", workingSince: at(20) });
+      expect(ids(rows).at(-1)).toBe("tail");
+    });
+
+    it("keeps a final answer a steer arrived behind, then folds what followed it", () => {
+      const turn = (streaming: boolean) => [
+        prompt(),
+        ran("work-before-final", 4),
+        said("final-1", 10, { phase: "final_answer", text: "Done." }),
+        // Read only after the first answer finished, so it sits behind that answer.
+        steered("steer", 12),
+        ran("work-for-steer", 15),
+        said("final-2", 30, { phase: "final_answer", streaming }),
+      ];
+      // The first answer streams while the steer is sent and finishes before it is read; the
+      // unread steer waits below it, and nothing folds until the agent reads it.
+      for (const streaming of [true, false]) {
+        const unread = present(
+          [
+            prompt(),
+            ran("work-before-final", 4),
+            said("final-1", 10, { phase: "final_answer", text: "Done.", streaming }),
+            steered("steer", 12, "pending"),
+          ],
+          "answering",
+        );
+        expect(ids(unread).filter((id) => id !== "run-fold" && id !== "thinking")).toEqual([
+          "message-user",
+          "activity-group",
+          "final-1",
+          "steer",
+        ]);
+        expect(foldIds(unread)).toEqual([`run-fold:${runId}`]);
+        expect(unread.find((row) => row.type === "run-fold")).toMatchObject({ label: "Working" });
+      }
+      const settled = ids(present(turn(false), "settled"));
+      expect(settled).toEqual([
+        "message-user",
+        "run-fold",
+        "final-1",
+        "steer",
+        "run-fold",
+        "final-2",
+      ]);
+      expect(ids(present(turn(true), "answering"))).toEqual([
+        "message-user",
+        "run-fold",
+        "final-1",
+        "steer",
+        "run-fold",
+        "activity-group",
+        "final-2",
+      ]);
+    });
+
+    it("folds a reply a context reminder cut off, and keeps one a person's steer cut off", () => {
+      const reminder = {
+        ...base("reminder", at(11), 11),
+        type: "notification" as const,
+        source: {
+          kind: "system" as const,
+          contextMilestone: { tier: 70, percent: 70, usedTokens: 171568, budgetTokens: 244800 },
+        },
+        outcome: "updated" as const,
+        summary: "Context at 70% of budget",
+      } as OrchestrationV2TurnItem;
+      const cutOff = said("fragment", 10, { phase: "final_answer", status: "interrupted" });
+      const restart = said("restart", 20, { phase: "final_answer", text: "Found it." });
+      const sequence = (cutBy: OrchestrationV2TurnItem) => [
+        prompt(),
+        ran("work", 4),
+        cutOff,
+        cutBy,
+        restart,
+      ];
+      const shown = (
+        items: ReadonlyArray<OrchestrationV2TurnItem>,
+        expanded?: ReadonlySet<RunId>,
+      ) => ids(present(items, "settled", undefined, expanded));
+      // The reminder cut the reply off and a complete one restarted: the fragment waits in the fold.
+      expect(shown(sequence(reminder))).toEqual([
+        "message-user",
+        "run-fold",
+        "activity-group",
+        "restart",
+      ]);
+      expect(shown(sequence(reminder), new Set([runId]))).toContain("fragment");
+      // An agent's steer is not a person reading the reply and steering.
+      expect(shown(sequence({ ...steered("agent-steer", 11), createdBy: "agent" }))).not.toContain(
+        "fragment",
+      );
+      // A person's steer cut it off after they read it, so it stays, beside the reply to the steer.
+      expect(shown(sequence(steered("steer", 11)))).toEqual([
+        "message-user",
+        "run-fold",
+        "fragment",
+        "steer",
+        "restart",
+      ]);
+      // Nothing replaced it: it is the answer.
+      expect(shown(sequence(reminder).slice(0, 4))).toContain("fragment");
+    });
+
+    it("leaves work alone until the steer is read, and keeps running work in view", () => {
+      // An unread steer waits below the work the agent is still doing.
+      const unread = present(
+        [prompt(), ran("work-1", 4), steered("steer", 10, "pending"), ran("work-2", 15)],
+        "answering",
+      );
+      expect(foldIds(unread).filter((id) => id !== `run-fold:${runId}`)).toEqual([]);
+      expect(unread.at(-1)).toMatchObject({ id: "steer" });
+      expect(unread.some((row) => row.type === "run-fold" && row.label !== "Working")).toBe(false);
+      // Work that began before the steer and still runs stays in view, not behind a fold.
+      const running = present(
+        [
+          prompt(),
+          ran("running-before-steer", 4, true),
+          steered("steer", 10),
+          ran("work-after-steer", 15),
+        ],
+        "answering",
+      );
+      expect(ids(running)).toEqual([
+        "message-user",
+        "run-fold",
+        "activity-group",
+        "steer",
+        "activity-group",
+      ]);
+      expect(running[1]).toMatchObject({ label: "Working" });
+    });
+
+    it("matches a fresh build after every update, as a reload would show", () => {
+      const turn = [
+        prompt(),
+        said("step-1", 2),
+        ran("work-1", 4),
+        steered("steer-1", 10),
+        ran("work-2", 15),
+        steered("steer-2", 20),
+        ran("work-3", 25),
+      ];
+      const steps = [
+        ...turn.map((_, index) => ({
+          items: turn.slice(0, index + 1),
+          state: "answering" as const,
+        })),
+        { items: [...turn, said("final", 30, { streaming: true })], state: "answering" as const },
+        { items: [...turn, said("final", 30)], state: "settled" as const },
+      ];
+      const values = (rows: ReadonlyArray<ThreadFeedEntry>) => JSON.parse(JSON.stringify(rows));
+      const cache = createThreadFeedCache();
+      for (const [index, { items, state }] of steps.entries()) {
+        expect(values(present(items, state, cache)), `step ${index}`).toEqual(
+          values(present(items, state)),
+        );
+      }
+    });
+  });
+
   it("folds subagents while keeping created-thread and fork cards visible", () => {
     const { providerThreadId: _providerThreadId, ...forkBase } = base(
       "item-fork",
@@ -2617,11 +2897,15 @@ it("stops stranded thinking after a steer and follows the next thought or tool",
   const next = thought("next-thought");
   const steer = { ...userMessage(at), inputIntent: "steer" as const };
   const tool = { ...command(at), status: "running" as const, completedAt: null };
-  const rows = (items: ReadonlyArray<OrchestrationV2TurnItem>, expanded = new Set<string>()) =>
+  const rows = (
+    items: ReadonlyArray<OrchestrationV2TurnItem>,
+    expanded = new Set<string>(),
+    expandedRuns = new Set<RunId>(),
+  ) =>
     deriveThreadFeedPresentation(
       buildThreadFeed(items.map((item, position) => projected(item, position))),
       { runId, status: "running", startedAt: at, completedAt: null },
-      new Set(),
+      expandedRuns,
       expanded,
       at,
     );
@@ -2631,15 +2915,20 @@ it("stops stranded thinking after a steer and follows the next thought or tool",
     live: true,
     shimmer: true,
   });
-  const afterSteer = rows([first, steer]);
+  // The steer closes the thought's segment, so it folds; opening the fold shows it stopped.
+  const folded = rows([first, steer]);
+  expect(folded.some((row) => row.type === "work-toggle")).toBe(false);
+  expect(folded.at(-1)?.type).toBe("thinking");
+  const foldRow = folded.find((row) => row.type === "run-fold" && row.workingSince === undefined);
+  if (foldRow?.type !== "run-fold") throw new Error("Expected the thought's fold");
+  const afterSteer = rows([first, steer], new Set(), new Set([foldRow.runId]));
   expect(afterSteer.find((row) => row.type === "work-toggle")).toMatchObject({
     live: false,
     shimmer: false,
   });
-  expect(afterSteer.at(-1)?.type).toBe("thinking");
   const header = afterSteer.find((row) => row.type === "work-toggle");
   if (header?.type !== "work-toggle") throw new Error("Expected thought toggle");
-  const expanded = rows([first, steer], new Set([header.groupId]));
+  const expanded = rows([first, steer], new Set([header.groupId]), new Set([foldRow.runId]));
   expect(expanded.find((row) => row.type === "work-toggle")).toMatchObject({ summary: "Thought" });
   expect(expanded.find((row) => row.type === "activity-group")).toMatchObject({
     activities: [{ lifecycleStatus: "completed", workEntry: { toolLifecycleStatus: "completed" } }],

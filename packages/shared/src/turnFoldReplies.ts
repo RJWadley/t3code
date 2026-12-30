@@ -20,8 +20,14 @@ export type TurnFoldReplyEntry =
       readonly hasAttachments?: boolean;
       readonly phase?: AssistantMessagePhase;
       readonly delivery?: AssistantMessageDelivery;
+      /** The provider cut this reply off before it finished (item status `interrupted`). */
+      readonly interrupted?: true;
     }
-  | { readonly kind: "steer" }
+  | {
+      readonly kind: "steer";
+      /** A person wrote it, as opposed to the agent, a notice, or a context reminder. */
+      readonly byUser?: true;
+    }
   /** A settled subagent wake run folded into this turn starts here. */
   | { readonly kind: "wake" }
   /** A wake notice folded into this turn while brief background updates fold once replaced. */
@@ -155,6 +161,30 @@ export function selectTurnFoldSteerAnswerIds(
       candidate = reply.id;
       awaitingReply = false;
     }
+  }
+  return ids;
+}
+
+/**
+ * Replies tagged as an answer that stay visible when their turn folds. A reply the provider cut
+ * off stays only when a person's steer cut it, since they read it before steering, or when
+ * nothing replaced it; any other cut-off, such as a context reminder, leaves a fragment that
+ * a complete reply restarts, and the fold keeps it.
+ */
+export function selectTurnFoldFinalAnswerIds(
+  entries: ReadonlyArray<TurnFoldReplyEntry>,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const [index, entry] of entries.entries()) {
+    if (entry.kind !== "assistant" || entry.phase !== "final_answer") continue;
+    if (entry.interrupted === true) {
+      const cutBy = entries.slice(index + 1).find((next) => next.kind !== "reasoning");
+      const replaced = entries
+        .slice(index + 1)
+        .some((next) => next.kind === "assistant" && next.delivery !== "async");
+      if (replaced && !(cutBy?.kind === "steer" && cutBy.byUser === true)) continue;
+    }
+    ids.add(entry.id);
   }
   return ids;
 }
@@ -293,6 +323,7 @@ export function selectRetainedTurnFoldAssistantIds(
         return pause;
       });
       if (reply === null || reply.phase === "commentary") continue;
+      if (reply.interrupted === true && entry.byUser !== true) continue;
       if (crossedPause || isSubstantiveReply(reply)) retained.add(reply.id);
     }
     if (entry.kind === "wake") {

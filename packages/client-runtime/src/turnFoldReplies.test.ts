@@ -4,11 +4,46 @@ import {
   findTerminalTurnFoldAssistantIndex,
   selectRetainedTurnFoldAssistantIds,
   selectSupersededTurnFoldUpdateIds,
+  selectTurnFoldFinalAnswerIds,
   selectTurnFoldSteerAnswerIds,
   type TurnFoldReplyEntry,
 } from "./turnFoldReplies.ts";
 
 describe("turnFoldReplies", () => {
+  it("keeps tagged answers, and a cut-off one only when a person's steer cut it or nothing replaced it", () => {
+    const answer = (id: string, extra: Partial<TurnFoldReplyEntry> = {}) =>
+      ({
+        kind: "assistant",
+        id,
+        text: "Done.",
+        phase: "final_answer",
+        ...extra,
+      }) as TurnFoldReplyEntry;
+    const cutOff = answer("cut-off", { interrupted: true });
+    const reminder: TurnFoldReplyEntry = { kind: "work" };
+    const ids = (...entries: TurnFoldReplyEntry[]) => [...selectTurnFoldFinalAnswerIds(entries)];
+    // Short answers count, and commentary and untagged replies never become answers.
+    expect(
+      ids(
+        answer("short"),
+        { kind: "assistant", id: "untagged", text: "Done." },
+        { kind: "assistant", id: "note", text: "Checking.", phase: "commentary" },
+      ),
+    ).toEqual(["short"]);
+    // A context reminder cut the reply off and a complete one restarted: only the restart stays.
+    expect(ids(cutOff, reminder, answer("restart"))).toEqual(["restart"]);
+    expect(ids(cutOff, { kind: "steer" }, answer("restart"))).toEqual(["restart"]);
+    // A person's steer cut it off after they read it, so it stays beside the reply to the steer.
+    expect(
+      ids(cutOff, { kind: "reasoning" }, { kind: "steer", byUser: true }, answer("reply")),
+    ).toEqual(["cut-off", "reply"]);
+    // Nothing replaced it, or an async note is the only reply after it.
+    expect(ids(cutOff, reminder)).toEqual(["cut-off"]);
+    expect(
+      ids(cutOff, reminder, { kind: "assistant", id: "note", text: "x", delivery: "async" }),
+    ).toEqual(["cut-off"]);
+  });
+
   it("keeps the assistant context immediately before an answered question", () => {
     const entries: TurnFoldReplyEntry[] = [
       { kind: "assistant", id: "early", text: "Checking the codebase." },
