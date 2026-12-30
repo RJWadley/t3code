@@ -355,6 +355,8 @@ const requiredScopesForRpcCall = (
   }
   if (method === WS_METHODS.assetsCreateUrl) {
     const { resource } = decodeAssetCreateUrlInput(payload);
+    // The app update is an installable binary, not something the read scopes may fetch.
+    if (resource._tag === "personal-update") return [AuthEnvironmentMaintainScope];
     return [
       resource._tag === "workspace-file" ||
       resource._tag === "media-file" ||

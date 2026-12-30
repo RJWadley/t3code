@@ -58,7 +58,8 @@ t3pc_require_wsl_interop
 vp install --frozen-lockfile
 vp run check:changed "$target"
 bash "$scripts/build-android.sh" "$version" "$out/android"
-git restore -- apps/mobile/src/features/updates/personal-apk.ts
+# The Android build writes only untracked output; the PC build rewrites tracked feed addresses itself.
+git diff --quiet || { echo "nightly: the Android build changed tracked files" >&2; exit 1; }
 bash "$scripts/build-pc.sh" "$version" "$out/pc"
 mkdir -p "$root/stage"
 test ! -e "$root/stage/$version"

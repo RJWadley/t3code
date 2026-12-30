@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   findServerUpdates,
+  planPersonalAppUpdate,
   serverUpdateLookup,
   serverUpdatesKey,
   updateServers,
@@ -153,5 +154,61 @@ describe("updateServers", () => {
     expect(key("0.2.5")).not.toBe(key());
     expect(key("0.2.5")).not.toBe(key("0.2.6"));
     expect(key("0.2.5")).toBe(key("0.2.5"));
+  });
+
+  describe("planPersonalAppUpdate", () => {
+    const withFeed = (
+      id: string,
+      latest: string | undefined,
+      overrides: Partial<UpdatableMachine> = {},
+    ) => {
+      const base = machine(id, "0.2.100", overrides);
+      return latest === undefined || base.serverConfig === null
+        ? base
+        : { ...base, serverConfig: { ...base.serverConfig, latestRelease: { version: latest } } };
+    };
+
+    it("offers the newest feed server first, whichever server is selected, and skips stock servers", () => {
+      const plan = planPersonalAppUpdate(
+        [
+          machine("stock", "2.6.3"),
+          withFeed("mac", "0.2.101"),
+          withFeed("wsl", "0.2.103"),
+          withFeed("current", "0.2.100"),
+        ],
+        "0.2.100",
+      );
+      expect(plan).toEqual({
+        _tag: "available",
+        sources: [
+          { environmentId: EnvironmentId.make("wsl"), label: "wsl", version: "0.2.103" },
+          { environmentId: EnvironmentId.make("mac"), label: "mac", version: "0.2.101" },
+        ],
+      });
+    });
+
+    it("never calls an unanswered app current: off, disconnected and silent servers are not checked", () => {
+      const silent = withFeed("silent", undefined);
+      expect(planPersonalAppUpdate([], "0.2.100")).toEqual({ _tag: "offline" });
+      expect(
+        planPersonalAppUpdate(
+          [
+            withFeed("down", "0.2.101", { connected: false }),
+            withFeed("off", "0.2.101", { turnedOff: true }),
+            silent,
+          ],
+          "0.2.100",
+        ),
+      ).toEqual({ _tag: "offline" });
+      expect(planPersonalAppUpdate([withFeed("wsl", "0.2.100")], "0.2.100")).toEqual({
+        _tag: "current",
+      });
+    });
+
+    it("says so when the only feed server is one this connection may not fetch from", () => {
+      expect(
+        planPersonalAppUpdate([withFeed("wsl", "0.2.101", { canMaintain: false })], "0.2.100"),
+      ).toEqual({ _tag: "no-permission", labels: ["wsl"] });
+    });
   });
 });

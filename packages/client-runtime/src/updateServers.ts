@@ -150,6 +150,61 @@ export function serverUpdateLookup(
   return isPersonalReleaseVersion(runningVersion) ? null : undefined;
 }
 
+export interface PersonalAppUpdateSource {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  /** The newest release this server's own feed lists. */
+  readonly version: string;
+}
+
+export type PersonalAppUpdatePlan =
+  /** No server that reads the personal feed is connected and answering, so nothing was checked. */
+  | { readonly _tag: "offline" }
+  /** Servers that read the feed answered, and none lists a release newer than the app. */
+  | { readonly _tag: "current" }
+  /** Servers that read the feed list a newer release but this connection may not fetch it. */
+  | { readonly _tag: "no-permission"; readonly labels: ReadonlyArray<string> }
+  /** Connected feed servers with a newer app, newest first; each may still refuse to serve it. */
+  | { readonly _tag: "available"; readonly sources: ReadonlyArray<PersonalAppUpdateSource> };
+
+/**
+ * Which servers the personal Android app can be fetched from. Only a connected personal-fork server
+ * that has read its own release feed can say what is newest, so a server that is off or silent
+ * is left out as in `findServerUpdates`: its answer is unknown, never "up to date".
+ */
+export function planPersonalAppUpdate(
+  machines: ReadonlyArray<UpdatableMachine>,
+  appVersion: string,
+): PersonalAppUpdatePlan {
+  const sources: PersonalAppUpdateSource[] = [];
+  const denied: string[] = [];
+  let answered = false;
+  for (const machine of machines) {
+    const config = machine.serverConfig;
+    const latest = config?.latestRelease?.version;
+    if (
+      !machine.connected ||
+      machine.turnedOff === true ||
+      config === null ||
+      latest === undefined ||
+      !isPersonalReleaseVersion(config.environment.serverVersion)
+    ) {
+      continue;
+    }
+    answered = true;
+    if (compareSemverVersions(latest, appVersion) <= 0) continue;
+    if (!machine.canMaintain) denied.push(machine.label);
+    else
+      sources.push({ environmentId: machine.environmentId, label: machine.label, version: latest });
+  }
+  if (sources.length > 0) {
+    sources.sort((a, b) => compareSemverVersions(b.version, a.version));
+    return { _tag: "available", sources };
+  }
+  if (denied.length > 0) return { _tag: "no-permission", labels: denied };
+  return answered ? { _tag: "current" } : { _tag: "offline" };
+}
+
 /** Whether the server can install an update itself, or have its desktop app do it. */
 export const supportsServerUpdate = ({
   serverSelfUpdate,

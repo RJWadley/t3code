@@ -175,3 +175,8 @@ also serves the files that page loads (styles, scripts, images, media, fonts and
 the page's own folder and the folders below it. It serves no hidden file, and no file that a link
 in that folder points to outside it. Because `filesystem:read` is checked only at mint time, an
 issued URL remains valid until it expires even if the session or grant is revoked.
+
+A `personal-update` URL serves one fixed file, `t3-personal.apk`, from the folder named by
+`T3CODE_PERSONAL_UPDATE_DIR`, and is minted only with `environment:maintain`. The path is rebuilt
+and checked to be that folder's own regular file on every request. Without the variable, no server
+mints one.

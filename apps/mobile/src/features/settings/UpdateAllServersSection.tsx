@@ -59,7 +59,7 @@ const machinesAtom = Atom.make((get) =>
   ),
 ).pipe(Atom.withLabel("mobile:updatable-machines"));
 const updatesKeyAtom = Atom.map(machinesAtom, serverUpdatesKey);
-const readMachines = () => appAtomRegistry.get(machinesAtom);
+export const readMachines = () => appAtomRegistry.get(machinesAtom);
 
 /** The saved environments that are connected now, so a run can tell when restarted ones are back. */
 export const connectedEnvironmentIds = (): ReadonlyArray<string> =>

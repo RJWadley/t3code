@@ -30,7 +30,7 @@ function makeSteps(overrides: Partial<UpdateEverythingSteps> = {}) {
     }),
     app: vi.fn(async () => {
       calls.push("app");
-      return "prompted" as const;
+      return { status: "prompted" as const };
     }),
     errorText: (error) => (error instanceof Error ? error.message : "failed"),
     ...overrides,
@@ -112,13 +112,46 @@ describe("updateEverything", () => {
   });
 });
 
+describe("an app step that found no update server", () => {
+  it("is not a problem: servers and providers still finish and nothing is asked", async () => {
+    const { steps, calls } = makeSteps({
+      app: vi.fn(async () => ({ status: "offline" as const })),
+    });
+
+    const run = await updateEverything(steps);
+
+    expect(calls).toEqual(["servers", "afterServers", "providers"]);
+    expect(run?.servers.updated).toBe(1);
+    expect(run?.providers.summary).toBe("Provider updated");
+    expect(run?.app).toEqual({ status: "offline" });
+    expect(appStageNeedsAttention(run!.app)).toBe(false);
+    expect(steps.confirmAppDespiteProblems).not.toHaveBeenCalled();
+  });
+
+  it("is retried by the next run, which updates the app once a server is back", async () => {
+    let connected = false;
+    const app = vi.fn(async () => ({
+      status: connected ? ("prompted" as const) : ("offline" as const),
+    }));
+    const { steps } = makeSteps({ app });
+
+    expect((await updateEverything(steps))?.app.status).toBe("offline");
+    connected = true;
+    expect((await updateEverything(steps))?.app.status).toBe("prompted");
+    expect(app).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("appStageNeedsAttention", () => {
   it.each([
     ["prompted", false],
     ["current", false],
     ["skipped", false],
+    ["offline", false],
     ["unavailable", true],
     ["permission", true],
+    ["missing", true],
+    ["mismatch", true],
     ["failed", true],
   ] as const)("%s -> %s", (status, expected) => {
     const app =

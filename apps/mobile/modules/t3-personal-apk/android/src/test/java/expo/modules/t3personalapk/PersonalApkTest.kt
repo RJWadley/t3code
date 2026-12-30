@@ -3,6 +3,7 @@ package expo.modules.t3personalapk
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import java.io.ByteArrayInputStream
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -148,5 +149,62 @@ class PersonalApkTest {
     assertNull(installer.getSessionInfo(ours))
     assertNotNull(installer.getSessionInfo(unrelated))
     assertFalse(PersonalApkInstaller.sessions(context).contains("session_id"))
+  }
+
+  @Test
+  fun anExpiredOrRemovedLinkIsMissingAndEveryOtherFailureIsUnavailable() {
+    assertEquals(InstallOutcome.MISSING, failedDownloadOutcome(DownloadResult.Missing))
+    assertEquals(InstallOutcome.UNAVAILABLE, failedDownloadOutcome(DownloadResult.Failed))
+    assertEquals("missing", InstallOutcome.MISSING.value)
+    assertEquals("mismatch", InstallOutcome.MISMATCH.value)
+  }
+
+  @Test
+  fun copiesAWholeDownloadWithinTheDeadline() {
+    val directory = PersonalApkCache(RuntimeEnvironment.getApplication()).reset()
+    val target = File(directory, "update.apk.part")
+    val bytes = ByteArray(300_000) { (it % 251).toByte() }
+
+    val copied = PersonalApkDownloader.copyWithinLimit(
+      ByteArrayInputStream(bytes), bytes.size.toLong(), target, deadlineNanos = 1_000, now = { 0L }
+    )
+
+    assertTrue(copied)
+    assertEquals(bytes.toList(), target.readBytes().toList())
+  }
+
+  @Test
+  fun givesUpOnADownloadThatOutlastsItsDeadline() {
+    val directory = PersonalApkCache(RuntimeEnvironment.getApplication()).reset()
+    var clock = 0L
+    val trickle = object : java.io.InputStream() {
+      override fun read(): Int = 1
+
+      override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        clock += 400
+        buffer[offset] = 1
+        return 1
+      }
+    }
+
+    val copied = PersonalApkDownloader.copyWithinLimit(
+      trickle, -1, File(directory, "update.apk.part"), deadlineNanos = 1_000, now = { clock }
+    )
+
+    assertFalse(copied)
+  }
+
+  @Test
+  fun refusesAnEmptyOrOversizedDownload() {
+    val directory = PersonalApkCache(RuntimeEnvironment.getApplication()).reset()
+    val target = File(directory, "update.apk.part")
+    assertFalse(
+      PersonalApkDownloader.copyWithinLimit(ByteArrayInputStream(ByteArray(0)), 0, target, 1_000, { 0L })
+    )
+    assertFalse(
+      PersonalApkDownloader.copyWithinLimit(
+        ByteArrayInputStream(ByteArray(10)), 769L * 1024 * 1024, target, 1_000, { 0L }
+      )
+    )
   }
 }

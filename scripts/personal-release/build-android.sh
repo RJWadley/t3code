@@ -1,20 +1,19 @@
 #!/usr/bin/env bash
 # Build the unsigned personal arm64 Android APK from an ISOLATED, DISPOSABLE source tree.
 #
-#   cd <isolated-tree> && T3_PERSONAL_FEED_URL=https://host/ build-android.sh 0.2.N /abs/outdir
+#   cd <isolated-tree> && build-android.sh 0.2.N /abs/outdir
 #
 # The working directory must be a throwaway copy of the repo (for example a `git archive`
 # export) with dependencies installed (`pnpm install --frozen-lockfile --filter "@t3tools/mobile..."`)
-# and a `.env` copied from `.env.example`. This script edits tracked files in that tree, so never
-# run it in a working checkout.
+# and a `.env` copied from `.env.example`. It writes only untracked build output (the generated
+# android project), never a tracked source file, and the APK holds no download address: the app
+# fetches its updates from a connected personal server through T3 Connect. Prefer a throwaway tree
+# anyway.
 #
 # Arguments
 #   $1  stable version 0.2.N (stamped as versionName; versionCode is 1000 + N)
 #   $2  absolute output directory; the APK is written to $2/t3-personal.apk
 # Environment
-#   T3_PERSONAL_FEED_URL  https URL ending in "/"; replaces the GitHub release download prefix
-#                         in apps/mobile/src/features/updates/personal-apk.ts, so the app fetches
-#                         t3-personal.apk from there.
 #   JAVA_HOME, ANDROID_HOME  optional; default to ~/.cache/t3-personal-android/tools/{jdk,sdk}
 #
 # The APK carries the Expo template's temporary debug signature (T3_PERSONAL_UNSIGNED=1); re-sign
@@ -25,22 +24,16 @@ die() { echo "build-android.sh: $*" >&2; exit 1; }
 
 version="${1:-}"
 outdir="${2:-}"
-feed="${T3_PERSONAL_FEED_URL:-}"
 
 [[ "$version" =~ ^0\.2\.([0-9]+)$ ]] || die "version must look like 0.2.N, got '$version'"
 n="${BASH_REMATCH[1]}"
 [[ "$outdir" == /* ]] || die "output directory must be an absolute path"
-[[ -n "$feed" ]] || die "set T3_PERSONAL_FEED_URL (https URL with a trailing slash)"
-[[ "$feed" =~ ^https://[A-Za-z0-9._~:/%@+-]+/$ ]] \
-  || die "T3_PERSONAL_FEED_URL must be an https URL with a trailing slash and no query or quotes"
-
 version_code=$((1000 + 10#$n))
 (( version_code <= 2100000000 )) || die "versionCode $version_code is out of range"
 
 tree="$PWD"
 mobile="$tree/apps/mobile"
-source_file="$mobile/src/features/updates/personal-apk.ts"
-[[ -f "$source_file" && -f "$tree/pnpm-workspace.yaml" ]] || die "run this from the root of the isolated repo tree"
+[[ -f "$mobile/src/features/updates/personal-apk.ts" && -f "$tree/pnpm-workspace.yaml" ]] || die "run this from the root of the isolated repo tree"
 [[ -f "$tree/.env" ]] || die "missing .env (cp .env.example .env in the isolated tree)"
 [[ -x "$mobile/node_modules/.bin/expo" ]] || die "mobile dependencies are not installed in this tree"
 
@@ -52,20 +45,6 @@ export PATH="$JAVA_HOME/bin:$PATH"
 [[ -x "$JAVA_HOME/bin/java" ]] || die "no JDK at $JAVA_HOME"
 aapt="$(ls -d "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1 || true)"
 [[ -n "$aapt" ]] || die "no Android build-tools under $ANDROID_HOME"
-
-# Point the in-app updater at the private feed. Exactly one occurrence, or this tree was already edited.
-OLD_PREFIX='https://github.com/RJWadley/t3code/releases/latest/download/' \
-NEW_PREFIX="$feed" SOURCE_FILE="$source_file" python3 -I - <<'PY'
-import os, pathlib
-p = pathlib.Path(os.environ["SOURCE_FILE"])
-old, new = os.environ["OLD_PREFIX"], os.environ["NEW_PREFIX"]
-s = p.read_text()
-if s.count(old) != 1:
-    raise SystemExit(f"expected exactly one {old!r} in {p}, found {s.count(old)}")
-p.write_text(s.replace(old, new))
-PY
-feed_url="${feed}t3-personal.apk"
-grep -F "\"$feed_url\"" "$source_file" >/dev/null || die "feed URL substitution did not land"
 
 export APP_VARIANT=production MOBILE_VERSION_POLICY=appVersion
 export EXPO_NO_GIT_STATUS=1 EXPO_NO_TELEMETRY=1 EXPO_OFFLINE=1 CI=1
@@ -99,12 +78,11 @@ grep -F "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'" <<
   || die "APK lacks REQUEST_INSTALL_PACKAGES"
 grep -Fx "native-code: 'arm64-v8a'" <<<"$badging" >/dev/null || die "APK is not arm64-only"
 
-# The feed URL ships as a plain string in the Hermes bundle. Count matches with `grep -c` rather than
-# `grep -q`, which would SIGPIPE unzip and trip pipefail. Other bundled code (the server/CLI release
-# feed default in packages/shared) legitimately still names the GitHub feed, so only the APK URL is checked.
-bundle_hits="$(unzip -p "$apk" assets/index.android.bundle | grep -acF "$feed_url" || true)"
-(( bundle_hits > 0 )) || die "feed URL $feed_url not found in the APK's JS bundle"
-echo "Embedded in assets/index.android.bundle: $feed_url"
+# The app must not carry a download address: updates come through a connected server's signed link.
+# Only the bundle is searched, as the server-side release feed default legitimately names GitHub.
+# Count with `grep -c`, not `grep -q`, which would SIGPIPE unzip and trip pipefail.
+stale="$(unzip -p "$apk" assets/index.android.bundle | grep -acF 'releases/latest/download/t3-personal.apk' || true)"
+(( stale == 0 )) || die "the app still embeds a release download address for the APK"
 
 mkdir -p "$outdir"
 cp "$apk" "$outdir/t3-personal.apk"

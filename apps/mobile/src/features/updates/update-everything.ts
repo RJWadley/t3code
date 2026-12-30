@@ -1,8 +1,6 @@
 import type { UpdateServersResult } from "@t3tools/client-runtime/update-servers";
 
-import type { installPersonalApk } from "./personal-apk";
-
-export type PersonalApkOutcome = Awaited<ReturnType<typeof installPersonalApk>>;
+import type { PersonalAppOutcome } from "./personal-app-update";
 
 export interface UpdateEverythingProblem {
   readonly title: string;
@@ -19,7 +17,7 @@ export type UpdateEverythingStage = "servers" | "providers" | "app";
 
 /** How the app step ended. `skipped` means earlier problems were left for the user to see first. */
 export type AppStageResult =
-  | { readonly status: PersonalApkOutcome }
+  | PersonalAppOutcome
   | { readonly status: "skipped" }
   | { readonly status: "failed"; readonly reason: string };
 
@@ -39,7 +37,7 @@ export interface UpdateEverythingSteps {
   readonly providers: () => Promise<ProvidersStageResult>;
   /** Asked once, when servers or providers left problems, because the app update replaces the screen. */
   readonly confirmAppDespiteProblems: () => Promise<boolean>;
-  readonly app: () => Promise<PersonalApkOutcome>;
+  readonly app: () => Promise<PersonalAppOutcome>;
   readonly errorText: (error: unknown) => string;
 }
 
@@ -65,15 +63,22 @@ export async function updateEverything(
 
   steps.onStage("app");
   try {
-    return { servers, providers, app: { status: await steps.app() } };
+    return { servers, providers, app: await steps.app() };
   } catch (error) {
     return { servers, providers, app: { status: "failed", reason: steps.errorText(error) } };
   }
 }
 
-/** The app step needs another try, as opposed to done, current or left for the user to decide. */
+/**
+ * The app step needs another try, as opposed to done, current, left for the user to decide, or not
+ * checked because no update server answered (`offline`, which waits for the next run).
+ */
 export const appStageNeedsAttention = (app: AppStageResult): boolean =>
-  app.status === "unavailable" || app.status === "permission" || app.status === "failed";
+  app.status === "unavailable" ||
+  app.status === "permission" ||
+  app.status === "missing" ||
+  app.status === "mismatch" ||
+  app.status === "failed";
 
 /** Resolves true once `ready` holds, or false when `timeoutMs` passes first. */
 export async function waitUntil(

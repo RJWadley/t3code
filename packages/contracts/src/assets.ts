@@ -73,6 +73,9 @@ export const AssetResource = Schema.Union([
   Schema.TaggedStruct("environment-theme-background", {
     themeId: EnvironmentThemeId,
   }),
+  // The personal fork's signed Android app, from the feed folder its server was started with.
+  // It names no path: servers without that folder refuse it.
+  Schema.TaggedStruct("personal-update", {}),
   Schema.TaggedStruct(SOURCE_CONTROL_MEDIA_ASSET, {
     cwd: TrimmedNonEmptyString.check(Schema.isMaxLength(ASSET_PATH_MAX_LENGTH)),
     url: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
@@ -341,6 +344,20 @@ export class AssetSourceControlMediaUrlValidationError extends Schema.TaggedErro
   }
 }
 
+export class AssetPersonalUpdateUnavailableError extends Schema.TaggedError<AssetPersonalUpdateUnavailableError>()(
+  "AssetPersonalUpdateUnavailableError",
+  {
+    /** `not-enabled`: this server was not given a feed folder. `missing`: the folder has no app. */
+    reason: Schema.Literals(["not-enabled", "missing"]),
+  },
+) {
+  override get message(): string {
+    return this.reason === "not-enabled"
+      ? "This server does not serve the personal app update."
+      : "The personal app update is not in this server's feed folder.";
+  }
+}
+
 export const AssetAccessError = Schema.Union([
   AssetWorkspaceContextNotFoundError,
   AssetWorkspaceContextResolutionError,
@@ -355,6 +372,7 @@ export const AssetAccessError = Schema.Union([
   AssetProjectFaviconInspectionError,
   AssetProjectFaviconNotFoundError,
   AssetSourceControlMediaUrlValidationError,
+  AssetPersonalUpdateUnavailableError,
   AssetSigningKeyLoadError,
 ]);
 export type AssetAccessError = typeof AssetAccessError.Type;

@@ -7,14 +7,17 @@ import {
   updateProvidersOn,
 } from "@t3tools/client-runtime/provider-update-all";
 import { updateServersResultText } from "@t3tools/client-runtime/update-servers";
+import * as Application from "expo-application";
 import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListRow } from "../../components/ui/ListRow";
+import { refreshAssetUrl } from "../../state/assets";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { updatePersonalApp } from "../updates/personal-app-update";
 import { installPersonalApk, isPersonalApk } from "../updates/personal-apk";
 import {
   appStageNeedsAttention,
@@ -27,10 +30,22 @@ import {
 import { useReasonAlert } from "./components/ProblemRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { readProviderEnvironments } from "./providers";
-import { connectedEnvironmentIds, useUpdateAllServers } from "./UpdateAllServersSection";
+import {
+  connectedEnvironmentIds,
+  readMachines,
+  useUpdateAllServers,
+} from "./UpdateAllServersSection";
 
 /** How long restarted servers get to come back before their providers are updated without them. */
 const SERVER_RECONNECT_TIMEOUT_MS = 60_000;
+
+/** A server's own answer about the app update, as opposed to its connection failing. */
+const isUpdateRefusal = (error: unknown) =>
+  typeof error === "object" &&
+  error !== null &&
+  "_tag" in error &&
+  (error._tag === "AssetPersonalUpdateUnavailableError" ||
+    error._tag === "EnvironmentAuthorizationError");
 
 /**
  * Settings → "Update everything" on the personal Android build: servers, then providers, then this
@@ -108,7 +123,15 @@ function UpdateEverythingRow() {
       },
       providers,
       confirmAppDespiteProblems,
-      app: installPersonalApk,
+      app: () =>
+        updatePersonalApp({
+          machines: readMachines,
+          appVersion: Application.nativeApplicationVersion,
+          mintLink: (environmentId, signal) =>
+            refreshAssetUrl(environmentId, { _tag: "personal-update" }, signal),
+          isRefusal: isUpdateRefusal,
+          install: installPersonalApk,
+        }),
       errorText,
     });
     runningRef.current = false;
@@ -190,13 +213,47 @@ function appProblems(run: UpdateEverythingRun, gt: Translate): UpdateEverythingP
       },
     ];
   }
+  if (app.status === "mismatch") {
+    return [
+      {
+        title,
+        reason: gt`The update is not signed by the same key as this app, so Android would refuse it. Nothing was installed.`,
+      },
+    ];
+  }
+  if (app.status === "missing") {
+    return [
+      {
+        title,
+        reason: gt`The update link expired or the update is no longer on the server. Try again.`,
+      },
+    ];
+  }
+  const problems = "problems" in app ? (app.problems ?? []) : [];
+  const lines = problems.map((problem) => {
+    const server = { server: problem.label };
+    if (problem.reason === "no-permission") {
+      return gt`${server}: this connection may not update the app.`;
+    }
+    if (problem.reason === "download") return gt`${server}: the download did not finish.`;
+    if (problem.reason !== "refused") return gt`${server}: the update link expired.`;
+    const refusal = problem.refusal as { readonly _tag?: string; readonly reason?: string };
+    if (refusal._tag === "EnvironmentAuthorizationError") {
+      return gt`${server}: this connection may not update the app.`;
+    }
+    return refusal.reason === "missing"
+      ? gt`${server} has no app update to download.`
+      : gt`${server} does not serve the app update.`;
+  });
   return [
     {
       title,
       reason:
         app.status === "failed"
           ? app.reason
-          : gt`${{ product: "T3 Code" }} could not find or download an app update. Try again.`,
+          : lines.length > 0
+            ? lines.join("\n")
+            : gt`${{ product: "T3 Code" }} could not find or download an app update. Try again.`,
     },
   ];
 }
@@ -207,6 +264,9 @@ function summaryOf(run: UpdateEverythingRun, gt: Translate, m: Resolve): string 
     updateServersResultText(run.servers, m).summary,
     run.providers.summary,
     run.app.status === "current" ? gt`The app is up to date.` : null,
+    run.app.status === "offline"
+      ? gt`The app was not checked: no update server is connected.`
+      : null,
     run.app.status === "prompted" ? gt`Confirm the app update in Android's installer.` : null,
     run.app.status === "skipped" ? gt`The app was not updated.` : null,
   ].filter((line) => line !== null);

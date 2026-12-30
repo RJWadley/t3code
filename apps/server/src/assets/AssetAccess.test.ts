@@ -20,6 +20,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import { PROJECT_FAVICON_FALLBACK_MARKER } from "@t3tools/shared/projectFavicon";
 import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
 import { describe, expect, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -46,7 +47,14 @@ import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { assetFileResponse, layerAssetRoute } from "../http.ts";
-import { ASSET_ROUTE_PREFIX, issueAssetUrl, readMcpAppHtml, resolveAsset } from "./AssetAccess.ts";
+import {
+  ASSET_ROUTE_PREFIX,
+  issueAssetUrl,
+  PERSONAL_UPDATE_DIR_ENV,
+  PERSONAL_UPDATE_FILE_NAME,
+  readMcpAppHtml,
+  resolveAsset,
+} from "./AssetAccess.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -65,6 +73,7 @@ import { sourceControlMediaResponse } from "./sourceControlMediaResponse.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const decodeCreateUrlInput = Schema.decodeEffect(AssetCreateUrlInput);
+const decodeUntypedCreateUrlInput = Schema.decodeUnknownEffect(AssetCreateUrlInput);
 const decodeCreateUrlResult = Schema.decodeEffect(AssetCreateUrlResult);
 
 const layerConfig = ServerConfig.ServerConfig.layerTest(process.cwd(), {
@@ -2124,4 +2133,194 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  describe("personal-update", () => {
+    const apkBytes = Uint8Array.from({ length: 4096 }, (_, index) => (index * 7) % 251);
+    const withFeedDir = (dir: string | undefined) =>
+      ConfigProvider.layer(
+        ConfigProvider.fromEnv({
+          env: dir === undefined ? {} : { [PERSONAL_UPDATE_DIR_ENV]: dir },
+        }),
+      );
+    const input = { resource: { _tag: "personal-update" as const } };
+    const makeFeed = Effect.fn("test.makeFeed")(function* (withApp = true) {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-feed-" }));
+      if (withApp) yield* fs.writeFile(path.join(dir, PERSONAL_UPDATE_FILE_NAME), apkBytes);
+      // Next to the app in a real feed, and never reachable through a link for it.
+      yield* fs.writeFileString(path.join(dir, "SHA256SUMS"), "secret-looking neighbour");
+      return dir;
+    });
+    const serve = Effect.fn("test.serve")(function* (dir: string | undefined) {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const shared = yield* Layer.build(
+        Layer.mergeAll(
+          layerTest,
+          withFeedDir(dir),
+          Layer.succeed(Orchestrator.OrchestratorV2, orchestrator),
+        ),
+      );
+      const { handler, dispose } = HttpRouter.toWebHandler(
+        layerAssetRoute.pipe(Layer.provideMerge(Layer.succeedContext(shared))),
+        { disableLogger: true },
+      );
+      yield* Effect.addFinalizer(() => Effect.promise(dispose));
+      return { shared, handler };
+    });
+
+    it.effect(
+      "is refused where no feed folder was configured, so stock servers serve nothing",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const { shared } = yield* serve(undefined);
+            const error = yield* issueAssetUrl(input).pipe(Effect.provide(shared), Effect.flip);
+            expect(error).toMatchObject({
+              _tag: "AssetPersonalUpdateUnavailableError",
+              reason: "not-enabled",
+            });
+          }),
+        ),
+    );
+
+    it.effect(
+      "says the app is missing when the feed folder has none, or something else in its place",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const empty = yield* makeFeed(false);
+            const asDirectory = yield* makeFeed(false);
+            yield* fs.makeDirectory(path.join(asDirectory, PERSONAL_UPDATE_FILE_NAME));
+            for (const dir of [empty, asDirectory, path.join(empty, "no-such-folder")]) {
+              const { shared } = yield* serve(dir);
+              const error = yield* issueAssetUrl(input).pipe(Effect.provide(shared), Effect.flip);
+              expect(error).toMatchObject({
+                _tag: "AssetPersonalUpdateUnavailableError",
+                reason: "missing",
+              });
+            }
+          }),
+        ).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("takes no path: whatever else a request names, only the fixed file is served", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const decoded = yield* decodeUntypedCreateUrlInput({
+            resource: { _tag: "personal-update", path: "/etc/passwd", cwd: "/" },
+          });
+          expect(decoded.resource).toEqual({ _tag: "personal-update" });
+
+          const { shared, handler } = yield* serve(yield* makeFeed());
+          const issued = yield* issueAssetUrl(input).pipe(Effect.provide(shared));
+          expect(issued.relativeUrl.endsWith(`/${PERSONAL_UPDATE_FILE_NAME}`)).toBe(true);
+          expect(issued.sourcePath).toBeUndefined();
+          const base = `http://localhost${issued.relativeUrl.slice(0, issued.relativeUrl.lastIndexOf("/"))}`;
+          for (const name of ["SHA256SUMS", "..%2FSHA256SUMS", "..%2F..%2Fetc%2Fpasswd"]) {
+            const body = yield* Effect.promise(() =>
+              handler(new Request(`${base}/${name}`)).then((response) => response.text()),
+            );
+            expect(body).not.toContain("secret-looking neighbour");
+          }
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("serves the whole app as a download, and ranges of it for a resumed one", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { shared, handler } = yield* serve(yield* makeFeed());
+          const issued = yield* issueAssetUrl(input).pipe(Effect.provide(shared));
+          const url = `http://localhost${issued.relativeUrl}`;
+
+          const full = yield* Effect.promise(() => handler(new Request(url)));
+          expect(full.status).toBe(200);
+          expect(full.headers.get("content-type")).toBe("application/vnd.android.package-archive");
+          expect(full.headers.get("content-disposition")).toContain("attachment");
+          expect(full.headers.get("content-disposition")).toContain(PERSONAL_UPDATE_FILE_NAME);
+          expect(full.headers.get("accept-ranges")).toBe("bytes");
+          expect(new Uint8Array(yield* Effect.promise(() => full.arrayBuffer()))).toEqual(apkBytes);
+
+          const head = yield* Effect.promise(() => handler(new Request(url, { method: "HEAD" })));
+          expect(head.headers.get("content-length")).toBe(String(apkBytes.byteLength));
+
+          const part = yield* Effect.promise(() =>
+            handler(new Request(url, { headers: { range: "bytes=1000-1999" } })),
+          );
+          expect(part.status).toBe(206);
+          expect(part.headers.get("content-range")).toBe(`bytes 1000-1999/${apkBytes.byteLength}`);
+          expect(new Uint8Array(yield* Effect.promise(() => part.arrayBuffer()))).toEqual(
+            apkBytes.slice(1000, 2000),
+          );
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("stops serving a link once it expires, is altered, or the app is removed", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const dir = yield* makeFeed();
+          const { shared, handler } = yield* serve(dir);
+          const issued = yield* issueAssetUrl(input).pipe(Effect.provide(shared));
+          const url = `http://localhost${issued.relativeUrl}`;
+          const status = (target: string) =>
+            Effect.promise(() => handler(new Request(target)).then((response) => response.status));
+
+          expect(yield* status(url)).toBe(200);
+          const [token = "", ...rest] = issued.relativeUrl
+            .slice(`${ASSET_ROUTE_PREFIX}/`.length)
+            .split("/");
+          const flipped = `${token.slice(0, -1)}${token.endsWith("A") ? "B" : "A"}`;
+          expect(
+            yield* status(`http://localhost${ASSET_ROUTE_PREFIX}/${flipped}/${rest.join("/")}`),
+          ).toBe(404);
+
+          yield* fs.remove(path.join(dir, PERSONAL_UPDATE_FILE_NAME));
+          expect(yield* status(url)).toBe(404);
+          yield* fs.writeFile(path.join(dir, PERSONAL_UPDATE_FILE_NAME), apkBytes);
+          expect(yield* status(url)).toBe(200);
+
+          yield* TestClock.adjust("59 minutes").pipe(Effect.provide(shared));
+          expect(yield* status(url)).toBe(200);
+          yield* TestClock.adjust("2 minutes").pipe(Effect.provide(shared));
+          expect(yield* status(url)).toBe(404);
+
+          const fresh = yield* issueAssetUrl(input).pipe(Effect.provide(shared));
+          expect(fresh.relativeUrl).not.toBe(issued.relativeUrl);
+          expect(yield* status(`http://localhost${fresh.relativeUrl}`)).toBe(200);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("does not follow the app's name out of the feed folder", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          if (!symlinksSupported) return;
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const outside = yield* fs.realPath(
+            yield* fs.makeTempDirectoryScoped({ prefix: "t3-outside-" }),
+          );
+          yield* fs.writeFileString(path.join(outside, "other.apk"), "not the feed");
+          const dir = yield* makeFeed(false);
+          yield* fs.symlink(
+            path.join(outside, "other.apk"),
+            path.join(dir, PERSONAL_UPDATE_FILE_NAME),
+          );
+          const { shared } = yield* serve(dir);
+
+          const error = yield* issueAssetUrl(input).pipe(Effect.provide(shared), Effect.flip);
+          expect(error).toMatchObject({
+            _tag: "AssetPersonalUpdateUnavailableError",
+            reason: "missing",
+          });
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+    );
+  });
 });

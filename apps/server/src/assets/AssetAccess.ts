@@ -1,6 +1,7 @@
 import {
   type AssetResource,
   AssetAttachmentNotFoundError,
+  AssetPersonalUpdateUnavailableError,
   AssetSourceControlMediaUrlValidationError,
   AssetPreviewTypeValidationError,
   AssetProjectFaviconInspectionError,
@@ -34,6 +35,7 @@ import {
 import { isNetworkPath } from "@t3tools/shared/path";
 import { MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, toolOutputImages } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -72,6 +74,35 @@ import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 export const ASSET_ROUTE_PREFIX = "/api/assets";
+
+/** The feed folder a personal fork's server serves its Android app from. Unset on stock builds. */
+export const PERSONAL_UPDATE_DIR_ENV = "T3CODE_PERSONAL_UPDATE_DIR";
+export const PERSONAL_UPDATE_FILE_NAME = "t3-personal.apk";
+const PERSONAL_UPDATE_MIME_TYPE = "application/vnd.android.package-archive";
+
+/**
+ * The one file a `personal-update` link may name. The path is rebuilt from the configured folder on
+ * every request and must be that folder's own regular file, so a link cannot reach anything else.
+ */
+const resolvePersonalUpdateFile = Effect.fn("AssetAccess.resolvePersonalUpdateFile")(function* () {
+  const configured = yield* Config.String(PERSONAL_UPDATE_DIR_ENV).pipe(
+    Effect.orElseSucceed(() => undefined),
+  );
+  if (configured === undefined || configured.trim() === "") {
+    return { _tag: "unavailable", reason: "not-enabled" } as const;
+  }
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = yield* fileSystem.realPath(configured.trim()).pipe(Effect.option);
+  const missing = { _tag: "unavailable", reason: "missing" } as const;
+  if (Option.isNone(root)) return missing;
+  const candidate = path.join(root.value, PERSONAL_UPDATE_FILE_NAME);
+  const real = yield* fileSystem.realPath(candidate).pipe(Effect.option);
+  if (Option.isNone(real) || real.value !== candidate) return missing;
+  const info = yield* fileSystem.stat(candidate).pipe(Effect.option);
+  if (Option.isNone(info) || info.value.type !== "File") return missing;
+  return { _tag: "found", path: candidate } as const;
+});
 
 const ASSET_TOKEN_TTL_MS = 60 * 60 * 1000;
 const PROJECT_FAVICON_TOKEN_BUCKET_MS = 30 * 60 * 1000;
@@ -188,6 +219,11 @@ const AssetClaimsSchema = Schema.Union([
     version: Schema.Literal(1),
     kind: Schema.Literal("environment-theme-background"),
     themeId: EnvironmentThemeId,
+    expiresAt: Schema.Number,
+  }),
+  Schema.Struct({
+    version: Schema.Literal(1),
+    kind: Schema.Literal("personal-update"),
     expiresAt: Schema.Number,
   }),
   Schema.Struct({
@@ -946,6 +982,15 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       fileName = "native-app-icon.png";
       break;
     }
+    case "personal-update": {
+      const file = yield* resolvePersonalUpdateFile();
+      if (file._tag === "unavailable") {
+        return yield* new AssetPersonalUpdateUnavailableError({ reason: file.reason });
+      }
+      claims = { version: 1, kind: "personal-update", expiresAt };
+      fileName = PERSONAL_UPDATE_FILE_NAME;
+      break;
+    }
     case SOURCE_CONTROL_MEDIA_ASSET: {
       const media = sourceControlDefinitions.mediaUrl(input.resource.url);
       const drivers = yield* BuiltInDrivers.SourceControlDrivers;
@@ -1120,6 +1165,19 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       Effect.orElseSucceed(() => null),
     );
     return file ? ({ kind: "file", path: background.path, file } satisfies ResolvedAsset) : null;
+  }
+
+  if (claims.kind === "personal-update") {
+    const file = yield* resolvePersonalUpdateFile();
+    return file._tag === "found"
+      ? ({
+          kind: "file",
+          path: file.path,
+          download: true,
+          fileName: PERSONAL_UPDATE_FILE_NAME,
+          mimeType: PERSONAL_UPDATE_MIME_TYPE,
+        } satisfies ResolvedAsset)
+      : null;
   }
 
   if (claims.kind === "native-app-icon") {

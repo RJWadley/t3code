@@ -29,4 +29,13 @@ On the Mac, set the same feed URL in the environment and run `bash scripts/perso
 
 ## Clients
 
-Install a feed-aware build once on each device. Keep Tailscale connected when checking for updates and downloading files. Update Everything can then use the private feed. Android needs the original personal signing certificate and may prompt for permission to install an APK. T3 Connect handles access to the servers independently of the update feed.
+Install a feed-aware build once on each device. Keep Tailscale connected on the desktop apps and servers that read the feed. Android needs the original personal signing certificate and may prompt for permission to install an APK. T3 Connect handles access to the servers independently of the update feed.
+
+### Android app updates
+
+The phone needs neither Tailscale nor a public feed. **Update everything** updates servers and providers first, and then fetches the APK from a connected personal server through its T3 Connect link:
+
+- Start that server with `T3CODE_PERSONAL_UPDATE_DIR` set to the feed folder (`~/.local/share/t3-personal/feed` on WSL). Servers without it serve nothing, so stock builds and the Mac and PC servers expose no app. Only `t3-personal.apk` in that folder can be fetched, and only with `environment:maintain`.
+- The app asks for a fresh signed link after servers have restarted, and replaces one that has expired. Android refuses an APK with another package, signer or an older versionCode, and the app reports it. Installation always waits for the user to confirm in Android's installer.
+- With no personal server connected, or none answering within 20 seconds, the app step is skipped without a problem and says the app was not checked. A later run, once a server is back, picks it up as with a Mac that was asleep. Servers and providers never wait for it. The desktop apps do not update the phone.
+- An installed build from before this feature has the old GitHub address and cannot update itself. Install the first build with this feature over wireless debugging.

@@ -175,6 +175,54 @@ describe("RPC scope middleware", () => {
   );
 });
 
+it.effect(
+  "serves the personal app update only to a session that may maintain the environment",
+  () =>
+    Effect.gen(function* () {
+      const tested = [WS_METHODS.assetsCreateUrl] as const;
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof tested)[number]> =>
+            !(tested as ReadonlyArray<string>).includes(tag),
+        ),
+      );
+      const minted: string[] = [];
+      const handlers = group.toLayerHandler(WS_METHODS.assetsCreateUrl, ({ resource }) =>
+        Effect.sync(() => {
+          minted.push(resource._tag);
+          return { relativeUrl: "/api/assets/token.signature/file", expiresAt: 1 };
+        }),
+      );
+      const update = { resource: { _tag: "personal-update" as const } };
+      const background = {
+        resource: { _tag: "environment-theme-background" as const, themeId: "frieren" },
+      };
+      const reader = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.merge(
+            handlers,
+            RpcAuthorization.layer([AuthOrchestrationReadScope, AuthFilesystemReadScope]),
+          ),
+        ),
+      );
+
+      yield* reader[WS_METHODS.assetsCreateUrl](background);
+      expect(yield* reader[WS_METHODS.assetsCreateUrl](update).pipe(Effect.flip)).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthEnvironmentMaintainScope,
+      });
+      expect(minted).toEqual(["environment-theme-background"]);
+
+      const maintainer = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.merge(handlers, RpcAuthorization.layer([AuthEnvironmentMaintainScope])),
+        ),
+      );
+      yield* maintainer[WS_METHODS.assetsCreateUrl](update);
+      expect(minted).toEqual(["environment-theme-background", "personal-update"]);
+    }).pipe(Effect.scoped),
+);
+
 it.effect("allows issue reads but requires a source-control grant before commenting", () =>
   Effect.gen(function* () {
     const tested = [WS_METHODS.issuesList, WS_METHODS.issuesComment] as const;

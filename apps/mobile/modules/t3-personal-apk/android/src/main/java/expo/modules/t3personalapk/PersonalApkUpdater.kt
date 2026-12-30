@@ -13,8 +13,18 @@ enum class InstallOutcome(val value: String) {
   PROMPTED("prompted"),
   CURRENT("current"),
   UNAVAILABLE("unavailable"),
-  PERMISSION("permission")
+  PERMISSION("permission"),
+
+  /** The server no longer honors the link: it expired, or the app is gone from the feed. */
+  MISSING("missing"),
+
+  /** The download is not this app, signed by the installed app's certificates. */
+  MISMATCH("mismatch")
 }
+
+/** What a download that did not produce a file means to the caller. */
+internal fun failedDownloadOutcome(result: DownloadResult): InstallOutcome =
+  if (result == DownloadResult.Missing) InstallOutcome.MISSING else InstallOutcome.UNAVAILABLE
 
 /**
  * Download, verify, then hand the APK to the system installer for the user to confirm.
@@ -29,12 +39,14 @@ class PersonalApkUpdater(private val context: Context) {
     val cache = PersonalApkCache(context)
     return try {
       val directory = cache.reset()
-      val apk = (PersonalApkDownloader.download(url, directory) as? DownloadResult.Downloaded)?.file
-        ?: return InstallOutcome.UNAVAILABLE
+      val apk = when (val download = PersonalApkDownloader.download(url, directory)) {
+        is DownloadResult.Downloaded -> download.file
+        else -> return failedDownloadOutcome(download)
+      }
       val installed = ApkIdentityReader.installed(context) ?: return InstallOutcome.UNAVAILABLE
       val candidate = ApkIdentityReader.archive(context, apk) ?: return InstallOutcome.UNAVAILABLE
       when (PersonalApkPolicy.evaluate(installed, candidate)) {
-        ApkVerdict.MISMATCH -> InstallOutcome.UNAVAILABLE
+        ApkVerdict.MISMATCH -> InstallOutcome.MISMATCH
         ApkVerdict.CURRENT -> InstallOutcome.CURRENT
         ApkVerdict.UPDATE -> offer(apk)
       }
