@@ -13,6 +13,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import {
   linkOriginIsFenced,
@@ -23,11 +24,13 @@ import {
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Queue from "effect/Queue";
 import * as Effect from "effect/Effect";
@@ -214,6 +217,7 @@ const layerOrchestration = (
   workspace: string,
   captured: Ref.Ref<ReadonlyArray<CapturedTurn>>,
   holdTurn?: Effect.Effect<void>,
+  settings?: Parameters<typeof ServerSettings.layerTest>[0],
 ) => {
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerStores = Layer.mergeAll(
@@ -237,11 +241,11 @@ const layerOrchestration = (
         ...(holdTurn === undefined ? {} : { holdTurn }),
       }),
     ),
-    { databaseLayer: layerDatabase },
+    { databaseLayer: layerDatabase, ...(settings === undefined ? {} : { settings }) },
   );
   return ThreadManagement.layer.pipe(
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-    Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),
+    Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest(settings))),
     Layer.provideMerge(EventSink.layer.pipe(Layer.provide(layerStores))),
     Layer.provideMerge(layerStores),
   );
@@ -333,11 +337,12 @@ const makeLaptop = (
   afterSettleReadsTurns?: Effect.Effect<void>,
   // An import argument the box is too old to know.
   unknownImportArgument?: string,
+  settings?: Parameters<typeof ServerSettings.layerTest>[0],
 ) =>
   Effect.gen(function* () {
     const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
     const path = yield* Path.Path;
-    const core = yield* layerOrchestration("laptop", laptopRepo, captured, holdTurn).pipe(
+    const core = yield* layerOrchestration("laptop", laptopRepo, captured, holdTurn, settings).pipe(
       Layer.provideMerge(
         ServerSecretStore.layer.pipe(
           Layer.provideMerge(
@@ -2277,4 +2282,461 @@ it.live("an agent's accepted move that then fails does not read as accepted", ()
       ).toContain(lastError);
     }),
   ).pipe(Effect.provide(layerTestHost)),
+);
+
+// An agent's request to move its thread goes straight through, with no card, only to a machine the
+// user listed, over a link that answers and writes, for a thread that loses nothing by leaving.
+// Every other request is the card it always was. The user's list is service configuration.
+
+type Laptop = Effect.Success<ReturnType<typeof makeLaptop>>;
+
+/** The agent's `t3_thread_handoff` call, as it reaches the service. */
+const agentAsks = (
+  a: Laptop,
+  input: {
+    readonly environmentId?: EnvironmentId;
+    readonly projectId?: ProjectId;
+    readonly continuationPrompt?: string;
+  },
+) =>
+  a.handoff.propose(
+    {
+      environmentId: laptop.environmentId,
+      requestNamespace: "test",
+      thread: {
+        threadId,
+        providerSessionId: "session",
+        providerInstanceId: modelSelection.instanceId,
+      },
+      client: undefined,
+      capabilities: new Set(["orchestration"]),
+      issuedAt: 0,
+    },
+    input,
+  );
+
+/** What the user listed for automatic moves, as the service reads its own configuration. */
+const ownMachines = (ids: string) =>
+  ConfigProvider.layer(
+    ConfigProvider.fromEnv({ env: { [ThreadHandoff.AUTO_MOVE_ENVIRONMENTS_ENV]: ids } }),
+  );
+
+const layerWithOwnMachines = (ids: string) => Layer.mergeAll(layerTestHost, ownMachines(ids));
+
+const boxProject = ProjectId.make("project:box");
+
+/** A laptop thread whose turn is still running, linked to the box. */
+const makeRunningThread = (input: {
+  readonly linkAccess: AuthMcpClientAccess;
+  readonly threadMode?: RuntimeMode;
+  readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+  /** The box's projects, given its checkout's path; by default the one project with this repository. */
+  readonly boxProjects?: (
+    boxRepo: string,
+    root: string,
+  ) => Effect.Effect<
+    ReadonlyArray<Project>,
+    never,
+    FileSystem.FileSystem | Path.Path | VcsProcess.VcsProcess
+  >;
+  readonly create?: (a: Laptop, repo: string) => ReturnType<Laptop["orchestrator"]["dispatch"]>;
+}) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const { root, laptopRepo, boxRepo } = yield* makeRepos;
+    const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+    const b = yield* serveBox(
+      boxRepo,
+      path.join(root, "box-state"),
+      turns,
+      input.boxProjects === undefined ? undefined : yield* input.boxProjects(boxRepo, root),
+    );
+    const releases = yield* Queue.unbounded<void>();
+    const a = yield* makeLaptop(
+      laptopRepo,
+      turns,
+      Queue.take(releases),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      input.settings,
+    );
+    yield* linkTo(a.links, b, input.linkAccess);
+    yield* a.handoff.start_();
+    if (input.create === undefined) {
+      yield* a.orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:create:auto-move"),
+        threadId,
+        projectId: ProjectId.make("project:laptop"),
+        title: "Flaky login test",
+        modelSelection,
+        runtimeMode: input.threadMode ?? "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: laptopRepo,
+      });
+    } else {
+      yield* input.create(a, laptopRepo);
+    }
+    yield* a.orchestrator.dispatch({
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make("command:send:auto-move"),
+      threadId,
+      messageId: MessageId.make("message:auto-move"),
+      text: "Wrap up and move this to the box.",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+    });
+    yield* until(a.orchestrator, threadId, (projection) =>
+      projection.runs.some((run) => run.status === "running"),
+    );
+    return { a, b, turns, releaseTurn: Queue.offer(releases, undefined) };
+  });
+
+/** The moved thread's runs there once they settle: one, and one turn, however often it was asked. */
+const arrivedOnce = (
+  b: Pick<Laptop, "orchestrator">,
+  turns: Ref.Ref<ReadonlyArray<CapturedTurn>>,
+  moved: ThreadId,
+) =>
+  Effect.gen(function* () {
+    const projection = yield* idle(b.orchestrator, moved);
+    expect(projection.runs).toHaveLength(1);
+    return (yield* Ref.get(turns)).filter((turn) => turn.threadId === moved);
+  });
+
+const handoffCards = (a: Laptop) =>
+  a.orchestrator
+    .getThreadProjection(threadId)
+    .pipe(
+      Effect.map((projection) =>
+        projection.turnItems.flatMap((item) =>
+          item.type === "handoff_request" ? [item.handoffStatus] : [],
+        ),
+      ),
+    );
+
+const handoffOf = (a: Laptop) =>
+  a.orchestrator
+    .getThreadProjection(threadId)
+    .pipe(Effect.map((projection) => projection.thread.handoff));
+
+it.live.each([
+  {
+    name: "a full-access thread over a full-access link keeps full access",
+    threadMode: "full-access",
+    linkAccess: "full-access",
+    arrivesIn: "full-access",
+    fenced: false,
+  },
+  {
+    name: "an Auto thread over a full-access link stays in Auto",
+    threadMode: "auto",
+    linkAccess: "full-access",
+    arrivesIn: "auto",
+    fenced: false,
+  },
+  {
+    name: "a full-access thread over an Auto link arrives in Auto, still fenced, until its user adopts it",
+    threadMode: "full-access",
+    linkAccess: "auto",
+    arrivesIn: "auto",
+    fenced: true,
+  },
+] as const)(
+  "an agent's move to a machine the user listed needs no card: $name",
+  ({ threadMode, linkAccess, arrivesIn, fenced }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, b, turns, releaseTurn } = yield* makeRunningThread({ linkAccess, threadMode });
+        const answer = yield* agentAsks(a, {
+          environmentId: box.environmentId,
+          continuationPrompt: "AUTO_MOVE_CONTINUE: run the e2e suite there.",
+        });
+        expect(answer).toMatchObject({ environmentId: box.environmentId, moving: true });
+        // No click: the request is already accepted, and the move waits only for this turn to end.
+        expect(yield* handoffCards(a)).toEqual(["accepted"]);
+        expect(yield* handoffOf(a)).toMatchObject({ state: "pending" });
+        expect((yield* Ref.get(turns)).filter((turn) => turn.threadId !== threadId)).toEqual([]);
+
+        yield* releaseTurn;
+        const departed = yield* until(
+          a.orchestrator,
+          threadId,
+          (projection) => projection.thread.handoff?.state === "departed",
+        );
+        const handoff = departed.thread.handoff;
+        if (handoff?.state !== "departed") return yield* Effect.die("not departed");
+        // The conversation resumed there once, and nothing new ran here.
+        const there = yield* arrivedOnce(b, turns, handoff.threadId);
+        expect(there).toHaveLength(1);
+        expect(there[0]?.text).toContain("AUTO_MOVE_CONTINUE");
+        expect(departed.runs).toHaveLength(1);
+        // It never gets more than the lower of its own mode and its link.
+        const arrived = (yield* b.orchestrator.getThreadProjection(handoff.threadId)).thread;
+        expect(arrived.runtimeMode).toBe(arrivesIn);
+        expect(arrived.linkOrigin !== undefined && linkOriginIsFenced(arrived.linkOrigin)).toBe(
+          fenced,
+        );
+        expect(arrived.linkOrigin?.adopted).not.toBe(true);
+      }),
+    ).pipe(Effect.provide(layerWithOwnMachines(box.environmentId))),
+);
+
+it.live.each([
+  { name: "the user listed no machine", ids: "", linkAccess: "full-access" },
+  {
+    name: "the user listed only another machine",
+    ids: "environment-someone-else",
+    linkAccess: "full-access",
+  },
+  {
+    name: "the machine's link is read-only",
+    ids: box.environmentId,
+    linkAccess: "read-only",
+  },
+] as const)("an agent's move still waits for the user's answer when $name", ({ ids, linkAccess }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, releaseTurn } = yield* makeRunningThread({ linkAccess });
+      const answer = yield* agentAsks(a, {
+        environmentId: box.environmentId,
+        projectId: boxProject,
+      });
+      expect(answer.moving).toBeUndefined();
+      expect(yield* handoffCards(a)).toEqual(["pending"]);
+      expect(yield* handoffOf(a)).toBeUndefined();
+      yield* releaseTurn;
+      yield* idle(a.orchestrator, threadId);
+      expect(yield* handoffOf(a)).toBeUndefined();
+    }),
+  ).pipe(Effect.provide(layerWithOwnMachines(ids))),
+);
+
+it.live("a listed machine that is not linked here is only a suggestion on the card", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const stranger = EnvironmentId.make("environment-stranger");
+      const { a, releaseTurn } = yield* makeRunningThread({ linkAccess: "full-access" });
+      const answer = yield* agentAsks(a, { environmentId: stranger });
+      expect(answer.moving).toBeUndefined();
+      expect(yield* handoffCards(a)).toEqual(["pending"]);
+      expect(yield* handoffOf(a)).toBeUndefined();
+      yield* releaseTurn;
+    }),
+  ).pipe(Effect.provide(layerWithOwnMachines("environment-stranger"))),
+);
+
+it.live("a listed machine with an ambiguous project leaves the project choice to the user", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, releaseTurn } = yield* makeRunningThread({
+        linkAccess: "full-access",
+        // Two projects there have this repository, so the agent's silence picks neither.
+        boxProjects: (repo) =>
+          Effect.succeed([projectAt("project:box", repo), projectAt("project:box-twin", repo)]),
+      });
+      // The agent named no project and the box cannot tell which one is meant.
+      const answer = yield* agentAsks(a, { environmentId: box.environmentId });
+      expect(answer.moving).toBeUndefined();
+      expect(yield* handoffCards(a)).toEqual(["pending"]);
+      expect(yield* handoffOf(a)).toBeUndefined();
+      // The card still works exactly as before.
+      const [card] = (yield* a.orchestrator.getThreadProjection(threadId)).turnItems.filter(
+        (item) => item.type === "handoff_request",
+      );
+      if (card === undefined) return yield* Effect.die("no card");
+      expect(
+        (yield* a.handoff.start({
+          threadId,
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          turnItemId: card.id,
+        })).state,
+      ).toBe("pending");
+      yield* releaseTurn;
+    }),
+  ).pipe(Effect.provide(layerWithOwnMachines(box.environmentId))),
+);
+
+it.live("a captain keeps the card, since a move does not carry its role or its workers", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, releaseTurn } = yield* makeRunningThread({
+        linkAccess: "full-access",
+        settings: { captainModeEnabled: true },
+        create: (laptopEnv, repo) =>
+          laptopEnv.orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:create:captain"),
+            threadId,
+            projectId: ProjectId.make("project:laptop"),
+            title: "Captain",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: repo,
+            captain: true,
+          }),
+      });
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.captain).toBeTruthy();
+      const answer = yield* agentAsks(a, {
+        environmentId: box.environmentId,
+        projectId: boxProject,
+      });
+      expect(answer.moving).toBeUndefined();
+      expect(yield* handoffCards(a)).toEqual(["pending"]);
+      expect(yield* handoffOf(a)).toBeUndefined();
+      yield* releaseTurn;
+    }),
+  ).pipe(Effect.provide(layerWithOwnMachines(box.environmentId))),
+);
+
+it.live("a delegated task another machine waits on keeps the card", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, releaseTurn } = yield* makeRunningThread({
+        linkAccess: "full-access",
+        create: (laptopEnv, repo) =>
+          laptopEnv.orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId: CommandId.make("command:create:delegated"),
+            threadId,
+            projectId: ProjectId.make("project:laptop"),
+            title: "Delegated here",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: repo,
+            // A full-access link is not fenced, so only the delegation itself holds this back.
+            linkOrigin: {
+              sessionId: "session-elsewhere",
+              label: "Elsewhere",
+              access: "full-access",
+            },
+            delegatedFrom: {
+              environmentId: EnvironmentId.make("environment-parent"),
+              threadId: ThreadId.make("thread:parent"),
+              title: "Parent",
+            },
+          }),
+      });
+      const answer = yield* agentAsks(a, {
+        environmentId: box.environmentId,
+        projectId: boxProject,
+      });
+      expect(answer.moving).toBeUndefined();
+      expect(yield* handoffCards(a)).toEqual(["pending"]);
+      expect(yield* handoffOf(a)).toBeUndefined();
+      yield* releaseTurn;
+    }),
+  ).pipe(Effect.provide(layerWithOwnMachines(box.environmentId))),
+);
+
+it.live(
+  "asking again while the move is under way starts no second move and opens no second card",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, b, turns, releaseTurn } = yield* makeRunningThread({
+          linkAccess: "full-access",
+        });
+        const ask = agentAsks(a, { environmentId: box.environmentId, projectId: boxProject });
+        expect(yield* ask).toMatchObject({ moving: true });
+        const first = yield* handoffOf(a);
+        expect(first).toMatchObject({ state: "pending" });
+        // A retry of the same request reads as the move it is and changes nothing.
+        expect(yield* ask).toMatchObject({ environmentId: box.environmentId, moving: true });
+        expect(yield* handoffOf(a)).toEqual(first);
+        expect(yield* handoffCards(a)).toEqual(["accepted"]);
+        // Another destination is refused while this one is pending.
+        const other = yield* agentAsks(a, {
+          environmentId: EnvironmentId.make("environment-other"),
+        }).pipe(Effect.flip);
+        expect(other.message).toContain("already pending");
+
+        yield* releaseTurn;
+        const departed = yield* until(
+          a.orchestrator,
+          threadId,
+          (projection) => projection.thread.handoff?.state === "departed",
+        );
+        const handoff = departed.thread.handoff;
+        if (handoff?.state !== "departed") return yield* Effect.die("not departed");
+        expect(yield* arrivedOnce(b, turns, handoff.threadId)).toHaveLength(1);
+        // Once it has gone, a late retry is refused instead of moving it again.
+        const late = yield* ask.pipe(Effect.flip);
+        expect(late.message).toContain("already departed");
+      }),
+    ).pipe(Effect.provide(layerWithOwnMachines(box.environmentId))),
+);
+
+it.live(
+  "an agent-named project there that holds this thread's repository is the move's destination",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, releaseTurn } = yield* makeRunningThread({
+          linkAccess: "full-access",
+          boxProjects: (repo) =>
+            Effect.succeed([projectAt("project:box", repo), projectAt("project:box-twin", repo)]),
+        });
+        // Two projects there qualify; the agent names one of them, so nothing is left to choose.
+        const answer = yield* agentAsks(a, {
+          environmentId: box.environmentId,
+          projectId: ProjectId.make("project:box-twin"),
+        });
+        expect(answer).toMatchObject({ moving: true });
+        expect(yield* handoffOf(a)).toMatchObject({
+          state: "pending",
+          projectId: "project:box-twin",
+        });
+        yield* releaseTurn;
+      }),
+    ).pipe(Effect.provide(layerWithOwnMachines(box.environmentId))),
+);
+
+it.live("an agent-named project there with another repository keeps the card", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const { a, releaseTurn } = yield* makeRunningThread({
+        linkAccess: "full-access",
+        boxProjects: (repo, root) =>
+          Effect.gen(function* () {
+            // A project there that is some other repository: code must not land in it.
+            const other = `${root}/other-repo`;
+            yield* fileSystem.makeDirectory(other).pipe(Effect.orDie);
+            yield* git(other, ["init", "--quiet", "--initial-branch=main"]);
+            yield* fileSystem.writeFileString(`${other}/x.txt`, "x\n").pipe(Effect.orDie);
+            yield* git(other, ["add", "."]);
+            yield* git(other, ["commit", "--quiet", "-m", "other"]);
+            yield* git(other, ["remote", "add", "origin", "https://github.com/acme/other-app.git"]);
+            return [projectAt("project:box", repo), projectAt("project:other", other)];
+          }),
+      });
+      const answer = yield* agentAsks(a, {
+        environmentId: box.environmentId,
+        projectId: ProjectId.make("project:other"),
+      });
+      expect(answer.moving).toBeUndefined();
+      expect(yield* handoffCards(a)).toEqual(["pending"]);
+      expect(yield* handoffOf(a)).toBeUndefined();
+      yield* releaseTurn;
+    }),
+  ).pipe(Effect.provide(layerWithOwnMachines(box.environmentId))),
 );

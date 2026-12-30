@@ -45,3 +45,25 @@ The phone needs neither Tailscale nor a public feed. **Update everything** updat
 The server can remind a running agent at 50, 70, 85 and 95% of its context budget (`contextMilestoneRemindersEnabled`, off by default). It sends the highest crossed milestone once, into the live turn only, and remembers what it sent across restarts. The `contextMilestoneRemindersEnabled` setting applies without a restart.
 
 The built-in reminders and an external reminder service share no state, so running both sends every reminder twice. Cut over in this order: stop the external service from sending context reminders, then turn the setting on. A thread already past a milestone at that moment gets one repeat of its current milestone, because the new state starts empty. Turning the setting off again stops the built-in reminders at once.
+
+## Agent moves without a card
+
+An agent's request to move its thread normally asks you to approve a card. For your own machines you
+can skip that. On each server, add the ids of your other machines to `service.env` in its T3 home
+(`~/.t3/service.env` on WSL, `%USERPROFILE%\.t3\service.env` on Windows), then restart that service:
+
+```
+T3CODE_AUTO_MOVE_ENVIRONMENT_IDS=<id of another machine>,<id of a third machine>
+```
+
+- **Ids are per server and stay out of git.** The list on a machine names where its agents may move
+  threads. Find ids in Settings → Environments or with `t3_environment_links`. Never infer them from labels.
+- **A link must already exist** from that server to each listed machine, answer now, and not be
+  read-only. Without one, the request is the usual card, as it is for any machine not listed.
+- **Some threads always keep the card:** a captain, a delegated task, a workflow step, and a thread with
+  background work or delegated children, since a move does not carry those along live.
+- **Access never grows.** A thread arrives in the lower of its own mode and the link's. Over a link below
+  full access it stays fenced until you adopt it on the other machine.
+- **Turn it off** by removing the line and restarting the service. Moves already under way finish.
+- **Check it works** by asking an agent to move to a listed machine: the thread should leave when its turn
+  ends with no card to answer, and an unlisted machine should still show the card.

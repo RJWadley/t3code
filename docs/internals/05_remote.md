@@ -39,6 +39,19 @@ side lists and revokes it in Sharing & access like any other session, and owns i
   layout command still runs only with a person's approval of its text, and for an agent only from
   a thread in Full access, both checked in
   [`TaskFolders`](../../apps/server/src/workspace/TaskFolders.ts) at every run.
+- **An agent's request to move its thread is a card, except for machines the user listed.**
+  `t3_thread_handoff` records a card the user answers. A move is accepted for the user, with no
+  card, only when all of these hold, checked by `mayMoveWithoutCard` in
+  [`ThreadHandoff`](../../apps/server/src/peer/handoff/ThreadHandoff.ts), and any doubt leaves
+  the card: the environment id is in `T3CODE_AUTO_MOVE_ENVIRONMENT_IDS`, a direct link to it
+  answers and is not read-only, the thread is not held to a limited link, and it is no captain,
+  delegated task, or workflow step and has no background work or delegated children. A link
+  records only that someone held a pairing code, so nothing infers ownership from it, a label, or
+  an address. The list is service configuration, not a setting, because an agent in full access
+  can change settings. The move is no broader than before: the thread keeps its own mode lowered
+  to the link's, arrives fenced when the link is below full access, and only a user there adopts
+  it. The request goes through the same pending-then-settle path as an accepted card, so the
+  agent ends its turn and the thread leaves when that turn ends.
 - **Namespace idempotency keys.** All callers on the linking side share one session on the receiving
   side, so idempotency keys must be hashed with the caller's namespace before forwarding.
 - **Clients read linked threads as standard thread streams.**

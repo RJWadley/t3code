@@ -253,7 +253,8 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const handoff = yield* ThreadHandoff.ThreadHandoff;
-        // An agent only asks: the user confirms in the thread and picks the machine.
+        // An agent only asks: the user confirms in the thread and picks the machine, unless the
+        // machine is one the user listed (ThreadHandoff.mayMoveWithoutCard), which accepts for them.
         const proposed = yield* handoff
           .propose(scope, {
             environmentId: input.environmentId,
@@ -274,6 +275,16 @@ const handlers = {
                 }),
             ),
           );
+        if (proposed.moving === true) {
+          return {
+            state: "moving" as const,
+            environmentId: proposed.environmentId ?? null,
+            label: proposed.label ?? null,
+            message: `The move${
+              proposed.label === undefined ? "" : ` to ${proposed.label}`
+            } is accepted: the user lists that machine as theirs, so there is no card. End your turn now: the thread moves when this turn ends and continues there with your continuationPrompt. Do not call this again or keep working here.`,
+          };
+        }
         return {
           state: "proposed" as const,
           environmentId: proposed.environmentId ?? null,

@@ -25,6 +25,7 @@ import {
 import { ThreadHandoffError } from "@t3tools/contracts/peerLink";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ThreadHandoffOption, ThreadHandoffProjectChoice } from "@t3tools/contracts/rpc";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -65,6 +66,12 @@ import * as HandoffGit from "./HandoffGit.ts";
 import { UPLOAD_OWNER_REFUSAL } from "./HandoffImport.ts";
 import * as HandoffScratch from "./HandoffScratch.ts";
 
+/**
+ * Environment ids (comma or space separated) an agent's move goes to without a card. Service
+ * configuration, never a setting an agent in full access could change; no label or link implies it.
+ */
+export const AUTO_MOVE_ENVIRONMENTS_ENV = "T3CODE_AUTO_MOVE_ENVIRONMENT_IDS";
+
 /** What the thread there starts with, unless the move names its own. */
 const DEFAULT_CONTINUATION =
   "This thread was just moved here from another machine, with its conversation and its uncommitted work. Continue where it left off.";
@@ -77,8 +84,8 @@ type HandoffState = OrchestrationV2ThreadHandoff["state"];
 /**
  * Moves a thread to a linked environment with its conversation and files. One copy stays
  * live: this one takes no turns while moving and only reads once moved; a failed move releases
- * it. An agent can only ask, with a card in its thread: the user accepts it and picks the
- * machine. Accepted mid-turn, it waits for the turn to end, and a message before then cancels.
+ * it. An agent only asks, with a card the user accepts (or, for a machine they listed, accepted
+ * for them). Accepted mid-turn, it waits for the turn to end, and a message before then cancels.
  */
 export class ThreadHandoff extends Context.Service<
   ThreadHandoff,
@@ -93,6 +100,8 @@ export class ThreadHandoff extends Context.Service<
     /**
      * Shows a card in the calling agent's thread asking its user to move it. Nothing moves
      * until a client answers with `start`; `environmentId` is a suggestion the user may change.
+     * The one exception is a machine the user listed in `AUTO_MOVE_ENVIRONMENTS_ENV`: for a
+     * thread that loses nothing by it, the request is accepted for them, and `moving` says so.
      */
     readonly propose: (
       scope: McpInvocationContext.McpInvocationScope,
@@ -102,7 +111,11 @@ export class ThreadHandoff extends Context.Service<
         readonly continuationPrompt?: string | undefined;
       },
     ) => Effect.Effect<
-      { readonly environmentId?: EnvironmentId; readonly label?: string },
+      {
+        readonly environmentId?: EnvironmentId;
+        readonly label?: string;
+        readonly moving?: true;
+      },
       ThreadHandoffError
     >;
     /**
@@ -1229,6 +1242,79 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     );
 
+  /**
+   * Whether an agent's request to move `thread` to `environmentId` is accepted for its user: the
+   * user listed that id, a direct link to it answers and is not read-only, and the thread loses
+   * nothing by leaving (no captain, delegation, workflow step, background work or children).
+   */
+  const mayMoveWithoutCard = Effect.fn("ThreadHandoff.mayMoveWithoutCard")(function* (
+    thread: OrchestrationV2AppThread,
+    environmentId: EnvironmentId | undefined,
+  ) {
+    if (environmentId === undefined) return false;
+    const listed = yield* Config.String(AUTO_MOVE_ENVIRONMENTS_ENV).pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    if (!listed.split(/[\s,]+/).includes(environmentId)) return false;
+    const link = (yield* links.list.pipe(Effect.orElseSucceed(() => []))).find(
+      (candidate) => candidate.environmentId === environmentId,
+    );
+    if (link === undefined || link.status !== "reachable" || link.access === "read-only") {
+      return false;
+    }
+    if (
+      (thread.captain ?? null) !== null ||
+      (thread.takenOver ?? null) !== null ||
+      thread.delegatedFrom !== undefined ||
+      thread.workflowRun !== undefined ||
+      thread.lineage.relationshipToParent === "subagent"
+    ) {
+      return false;
+    }
+    const shell = yield* threads.getThreadShell(thread.id).pipe(Effect.orElseSucceed(() => null));
+    if (shell === null || (shell.pendingBackgroundTasks ?? []).length > 0) return false;
+    const children = yield* projections
+      .listAppOwnedChildThreadIds(thread.id)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    const idleChildren = yield* projections
+      .listIdleAppOwnedChildThreadIds(thread.id)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (
+      children === undefined ||
+      idleChildren === undefined ||
+      children.some((child) => !idleChildren.includes(child))
+    ) {
+      return false;
+    }
+    // A parent waiting for this thread's result would never hear it from the other machine.
+    return !(yield* projections
+      .hasPendingDelegatedCompletion(thread.id)
+      .pipe(Effect.orElseSucceed(() => true)));
+  });
+
+  /**
+   * Whether the project an agent named for an automatic move is one there with this thread's
+   * repository. A project it did not name is left to `remoteProject`, which takes only a single match.
+   */
+  const destinationProjectIsExact = Effect.fn("ThreadHandoff.destinationProjectIsExact")(function* (
+    thread: OrchestrationV2AppThread,
+    environmentId: EnvironmentId,
+    named: ProjectId | undefined,
+  ) {
+    if (named === undefined) return true;
+    const match = yield* inspectRemoteProject(
+      scopeFor(thread),
+      environmentId,
+      thread.projectId,
+    ).pipe(Effect.option);
+    if (Option.isNone(match)) return false;
+    return (
+      match.value.projectId === named ||
+      ("projectChoices" in match.value &&
+        (match.value.projectChoices?.some((choice) => choice.id === named) ?? false))
+    );
+  });
+
   const options: ThreadHandoff["Service"]["options"] = Effect.fn("ThreadHandoff.options")(
     function* (threadId) {
       const records = yield* threads.getThreadRecords(threadId, []).pipe(
@@ -1392,6 +1478,19 @@ const make = Effect.gen(function* () {
       }
       const current = thread.handoff?.state ?? null;
       if (current === "pending" || current === "departing" || current === "departed") {
+        // Asking again for the machine the thread is already moving to is the same request: it
+        // changes nothing and reads as the move it is.
+        if (
+          (current === "pending" || current === "departing") &&
+          input.environmentId !== undefined &&
+          thread.handoff?.environmentId === input.environmentId
+        ) {
+          return {
+            environmentId: input.environmentId,
+            ...(thread.handoff.label === undefined ? {} : { label: thread.handoff.label }),
+            moving: true as const,
+          };
+        }
         return yield* new ThreadHandoffError({
           reason: "refused",
           message: `This thread's move is already ${current}.`,
@@ -1425,11 +1524,12 @@ const make = Effect.gen(function* () {
               ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
             };
       yield* closeOpenRequests(threadId);
+      const cardId = TurnItemId.make(
+        `turn-item:handoff-request:${(yield* random.uuidV4()).replaceAll("-", "")}`,
+      );
       yield* recordRequest(
         {
-          id: TurnItemId.make(
-            `turn-item:handoff-request:${(yield* random.uuidV4()).replaceAll("-", "")}`,
-          ),
+          id: cardId,
           threadId,
           runId: run.id,
           nodeId: run.rootNodeId,
@@ -1438,6 +1538,26 @@ const make = Effect.gen(function* () {
         },
         "pending",
       );
+      // The card is recorded first, so a move that cannot start for any reason, such as a project
+      // the other machine cannot pick on its own, is simply the card the user answers.
+      if (
+        (yield* mayMoveWithoutCard(thread, input.environmentId)) &&
+        (yield* destinationProjectIsExact(thread, input.environmentId!, input.projectId))
+      ) {
+        const accepted = yield* start({
+          threadId,
+          environmentId: input.environmentId!,
+          ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+          turnItemId: cardId,
+        }).pipe(Effect.option);
+        if (Option.isSome(accepted)) return { ...suggestion, moving: true as const };
+        // A move that began and then failed to report still holds the thread.
+        const after = yield* threads.getThreadRecords(threadId, []).pipe(Effect.option);
+        const state = Option.getOrUndefined(after)?.thread.handoff?.state;
+        if (state === "pending" || state === "departing") {
+          return { ...suggestion, moving: true as const };
+        }
+      }
       return suggestion;
     },
   );
