@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.rjwadley.t3code.local-fallback</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@STATE@/bin/t3-local-fallback.sh</string>
+    <string>run</string>
+  </array>
+  <!-- launchd has no wake event. Calendar jobs missed while asleep run once on wake, so
+       this fires at :00 and :30 and right after a wake. The script throttles itself. -->
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Minute</key><integer>30</integer></dict>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>Nice</key>
+  <integer>10</integer>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>@STATE@/launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>@STATE@/launchd.log</string>
+</dict>
+</plist>
