@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 EX_ERROR, EX_USAGE, EX_CONFLICT, EX_DIVERGED = 1, 2, 6, 7
+NO_SIGNING = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "commit.gpgsign", "GIT_CONFIG_VALUE_0": "false"}
 STACK_REF = "refs/stack/personal"
 SYNCED_REF = "refs/stack/synced"  # the main commit the stack is known to be equivalent to
 
@@ -65,7 +66,8 @@ def log(message: str) -> None:
 
 
 def git(*args: str, cwd: str | Path, check: bool = True, env: dict[str, str] | None = None):
-    full = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", "GIT_EDITOR": "true", **(env or {})}
+    # Replays must be reproducible and must never use a signing key: a global commit.gpgsign would sign every cherry-pick.
+    full = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", "GIT_EDITOR": "true", **NO_SIGNING, **(env or {})}
     proc = subprocess.run(["git", *args], cwd=cwd, env=full, text=True, capture_output=True)
     if check and proc.returncode != 0:
         raise StackError(EX_ERROR, f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip()[-500:]}")
@@ -255,6 +257,21 @@ def merge_reference(work: Path, main: str, onto: str) -> tuple[str, list[str], b
     return lines[0], [line for line in lines[1:] if line], proc.returncode == 0
 
 
+def stacked_reference(work: Path, stack: str, synced: str, main: str, onto: str) -> tuple[str, list[str], bool]:
+    """The tree a correct advance must produce: the stack merged with the new base, plus whatever people put on main
+    since the last sync. Using the stack (not main) as the starting point matters once the stack is ahead of main
+    with commits that only exist in an unpromoted candidate; for a stack equal to main it is the same tree."""
+    tree, conflicted, clean = merge_reference(work, stack, onto)
+    if main == synced:
+        return tree, conflicted, clean
+    ours = git("commit-tree", tree, "-p", stack, "-m", "reference", cwd=work, env=BOT).stdout.strip()
+    proc = git("merge-tree", "--write-tree", "--name-only", "--no-messages", f"--merge-base={synced}", ours, main, cwd=work, check=False)
+    lines = proc.stdout.splitlines()
+    if proc.returncode not in (0, 1) or not lines:
+        raise StackError(EX_ERROR, f"git merge-tree failed: {proc.stderr.strip()[-300:]}")
+    return lines[0], sorted(set(conflicted) | {line for line in lines[1:] if line}), clean and proc.returncode == 0
+
+
 def apply_ports(work: Path, commits: list[str], ports: dict[str, str]) -> list[str]:
     """Swap a stack commit for its port: a regular feature commit written against the new upstream.
 
@@ -291,7 +308,7 @@ def plan_advance(work: Path, *, stack: str, synced: str | None, onto: str, main:
     if reference:
         exact, mode = tree_of(work, reference), "exact"
     elif main:
-        tree, conflicted, clean = merge_reference(work, main, onto)
+        tree, conflicted, clean = stacked_reference(work, stack, synced, main, onto)
         if clean:
             exact, mode = tree, "exact"
         else:
