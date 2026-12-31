@@ -18,8 +18,13 @@
 # source.txt is exactly: "Fork <sha>\nUpstream <sha>\nTree <sha>\nVersion 0.2.N\n".
 #
 # Usage: t3-local-fallback.sh [run] [--force] [--version 0.2.N] | check | --help
-#   run      check the feed and build a new version (default). Throttled to one check
-#            per 25 minutes, and to one retry per 6 hours after a failed build.
+#   run      check the feed and build every version it publishes that is newer than the newest
+#            staged one, oldest first (default). The feed's signed versions.txt lists them, so a
+#            release published between two checks, or while this Mac was off, is still built, in
+#            order, and nothing is built twice or below what is staged. A failed version holds the
+#            later ones back (retried after 6 hours). At most T3_FALLBACK_MAX_PER_RUN (default 3)
+#            per run. A feed without the index, or nothing staged yet, builds only the latest.
+#            Throttled to one check per 25 minutes.
 #   --force  ignore both throttles and the low-battery skip.
 #   check    print the feed's version and whether it is staged. Builds nothing.
 #
@@ -135,6 +140,7 @@ parse_verified() { # output of verify_release.mjs
   VERSION="$(sed -n 's/^version=//p' <<<"$1")"
   FORK="$(sed -n 's/^fork=//p' <<<"$1")"
   TREE="$(sed -n 's/^tree=//p' <<<"$1")"
+  VERSIONS="$(sed -n 's/^versions=//p' <<<"$1")" # comma separated, ascending; empty when the feed has no signed index
   [[ "$VERSION" =~ ^0\.2\.[1-9][0-9]*$ && "$FORK" =~ ^[0-9a-f]{40}$ && "$TREE" =~ ^[0-9a-f]{40}$ ]] \
     || die "Bad verified source fields"
 }
@@ -402,7 +408,9 @@ build_version() { # version
   out="$("$NODE" "$VERIFY" verify "$source_dir" "$version")" || die "Verification failed for $version"
   parse_verified "$out"
   [[ "$VERSION" == "$version" ]] || die "Signed version mismatch"
-  [[ "$FORK" == "$LATEST_FORK" && "$TREE" == "$LATEST_TREE" ]] || die "Versioned source differs from the feed's latest source"
+  if [[ "$version" == "$LATEST_VERSION" ]]; then
+    [[ "$FORK" == "$LATEST_FORK" && "$TREE" == "$LATEST_TREE" ]] || die "Versioned source differs from the feed's latest source"
+  fi
   log "Verified signed source for $version (fork $FORK, tree $TREE)."
 
   reconstruct_tree "$checkout" "$source_dir/rebase.patch" "$FORK" "$TREE"
@@ -438,9 +446,23 @@ build_version() { # version
   stage "$artifacts" "$version"
 }
 
-LATEST_FORK="" LATEST_TREE=""
+LATEST_FORK="" LATEST_TREE="" LATEST_VERSION=""
+MAX_PER_RUN="${T3_FALLBACK_MAX_PER_RUN:-3}"
+version_number() { echo "${1##*.}"; }
+
+# The versions to build, oldest first: those the signed index lists above the newest staged one that are not staged.
+# Nothing staged yet, or no index, means the latest alone: history is never back-filled and nothing goes below what is staged.
+build_queue() { # latest versions_csv highest
+  local latest="$1" csv="$2" highest="$3" v
+  if [[ -z "$csv" || -z "$highest" ]]; then echo "$latest"; return 0; fi
+  local IFS=,
+  for v in $csv; do
+    if (( $(version_number "$v") > highest )) && [[ ! -d "$RELEASES/$v" ]]; then echo "$v"; fi
+  done
+}
+
 run_once() { # force requested_version
-  local force="$1" requested="${2:-}" version out name latest_dir highest
+  local force="$1" requested="${2:-}" version out name latest_dir highest v built=0 rc listed
   mkdir -p "$STATE" "$RELEASES" "$WORK"
   if [[ -f "$STATE/launchd.log" && $(wc -c <"$STATE/launchd.log") -gt 1048576 ]]; then : >"$STATE/launchd.log"; fi
   resolve_feed
@@ -464,41 +486,61 @@ run_once() { # force requested_version
       return 0
     fi
   done
+  # The signed manifest says whether the feed has an index (older feeds have none). If it lists one it is required: failing to
+  # get it must never turn into "build only the latest", which is how a release gets skipped. The verifier checks its hash.
+  if grep -q '  versions\.txt$' "$latest_dir/SHA256SUMS"; then
+    if ! fetch "${FEED}versions.txt" "$latest_dir/versions.txt"; then
+      log "Could not reach the feed (versions.txt); will retry."
+      return 0
+    fi
+  fi
   touch "$STATE/last-check"
   out="$("$NODE" "$VERIFY" latest "$latest_dir")" || die "The feed's signed latest source did not verify"
   parse_verified "$out"
   version="$VERSION"
-  LATEST_FORK="$FORK" LATEST_TREE="$TREE"
+  listed="$VERSIONS"
+  LATEST_FORK="$FORK" LATEST_TREE="$TREE" LATEST_VERSION="$version"
   if [[ -n "$requested" && "$requested" != "$version" ]]; then
-    die "Requested $requested but the feed's latest is $version"
+    case ",$listed," in *",$requested,"*) ;; *) die "Requested $requested but the feed's latest is $version" ;; esac
   fi
 
-  if [[ -d "$RELEASES/$version" ]]; then
+  highest="$(ls "$RELEASES" 2>/dev/null | sed -n 's/^0\.2\.\([1-9][0-9]*\)$/\1/p' | sort -n | tail -n 1)"
+  if [[ -n "$highest" && "$(version_number "$version")" -lt "$highest" && "$force" != 1 ]]; then
+    die "Feed offers $version but 0.2.$highest is already staged (possible replay)"
+  fi
+  local queue
+  if [[ -n "$requested" ]]; then queue="$requested"; else queue="$(build_queue "$version" "$listed" "$highest")"; fi
+  if [[ -z "$queue" || ( -d "$RELEASES/$version" && "$queue" == "$version" ) ]]; then
     log "$version is already staged."
     return 0
   fi
-  highest="$(ls "$RELEASES" 2>/dev/null | sed -n 's/^0\.2\.\([1-9][0-9]*\)$/\1/p' | sort -n | tail -n 1)"
-  if [[ -n "$highest" && "${version##*.}" -lt "$highest" && "$force" != 1 ]]; then
-    die "Feed offers $version but 0.2.$highest is already staged (possible replay)"
-  fi
-  if [[ "$force" != 1 ]] && younger_than "$STATE/failed-$version" "$RETRY_INTERVAL"; then
-    log "$version failed recently; not retrying yet."
-    return 0
-  fi
+  [[ -n "$listed" ]] && log "Versions to build, oldest first: $(echo $queue)"
 
-  BUILD_DIR="$WORK/$version"
-  rm -rf "$BUILD_DIR"
-  local rc
-  set +e
-  ( set -e; build_version "$version" )
-  rc=$?
-  set -e
-  if (( rc == 0 )); then
-    rm -f "$STATE/failed-$version"
-  else
-    touch "$STATE/failed-$version"
-    return 1
-  fi
+  for v in $queue; do
+    if [[ -d "$RELEASES/$v" ]]; then continue; fi
+    # A release that can never build here would hold every later one back; a person may list it (one 0.2.N per line) in $STATE/skip-versions.
+    if grep -qx "$v" "$STATE/skip-versions" 2>/dev/null; then log "$v is listed in skip-versions; skipping it."; continue; fi
+    if [[ "$force" != 1 ]] && younger_than "$STATE/failed-$v" "$RETRY_INTERVAL"; then
+      log "$v failed recently; not retrying yet (later versions wait for it)."
+      return 0
+    fi
+    if (( built >= MAX_PER_RUN )); then
+      log "Built $built version(s) this run; the rest continue on the next check."
+      return 0
+    fi
+    BUILD_DIR="$WORK/$v"
+    rm -rf "$BUILD_DIR"
+    set +e
+    ( set -e; build_version "$v" )
+    rc=$?
+    set -e
+    if (( rc != 0 )); then
+      touch "$STATE/failed-$v"
+      return 1  # order matters: nothing after a version that did not build
+    fi
+    rm -f "$STATE/failed-$v"
+    built=$((built + 1))
+  done
 }
 
 main() {
