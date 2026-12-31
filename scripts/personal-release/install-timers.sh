@@ -2,7 +2,10 @@
 set -eu
 units="$HOME/.config/systemd/user"
 mkdir -p "$units"
-for job in nightly pull-mac; do
+# Once the per-nightly cadence owns the builds (the marker), the old daily nightly is not scheduled again: it would be a second trigger.
+jobs="nightly pull-mac"
+if [ -e "$HOME/.local/share/t3-personal/cadence-owns-builds" ]; then jobs="pull-mac"; fi
+for job in $jobs; do
   if [ "$job" = nightly ]; then schedule='*-*-* 03:30:00'; else schedule='*:0/15'; fi
   cat > "$units/t3-personal-$job.service" <<UNIT
 [Unit]
@@ -28,4 +31,4 @@ WantedBy=timers.target
 UNIT
 done
 systemctl --user daemon-reload
-systemctl --user enable --now t3-personal-{nightly,pull-mac}.timer
+for job in $jobs; do systemctl --user enable --now "t3-personal-$job.timer"; done
