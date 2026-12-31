@@ -1700,7 +1700,8 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
   /**
-   * Remind running agents at 50, 70, 85 and 95% of their context budget, once per milestone.
+   * Tell running agents where their context budget stands at 50, 70, 85 and 95%, once per
+   * milestone: pacing notes below 85%, then a request to compact.
    * Off by default so it never doubles an external reminder service; changes apply at once.
    */
   contextMilestoneRemindersEnabled: Schema.Boolean.pipe(

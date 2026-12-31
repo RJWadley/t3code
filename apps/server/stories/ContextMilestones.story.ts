@@ -33,14 +33,28 @@ describe("Spec: Context milestone reminders", () => {
         count,
       );
     });
-  const reminder = (percent: number, used: string, budget = "1,000,000") =>
-    Story.call(Provider.steerTurn, {
+  // The exact words the agent is sent, by milestone: pacing below 85%, then compaction advice.
+  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\"]/g, "\\$&");
+  const reminderTails = {
+    50: "This is only for your own pacing: judge how your progress compares with the work still ahead, and keep working as you are. Nothing needs to change and there is nothing to report to the user. Do not rush or cut scope.",
+    70: "Use the room that remains: weigh what is done against what is left, and plan your next steps around it. Nothing needs to change and there is nothing to report to the user. Do not rush or cut scope; keep working.",
+    85: 'Plan to compact soon. At a natural breakpoint, call t3_thread_compact with action "keep_working" to compact when this turn ends and resume unfinished work, or "after_turn" to compact and stop, then end the turn with a brief checkpoint naming the next step. Until then, keep working normally.',
+    95: 'Compact before any further substantial work: at the nearest breakpoint, call t3_thread_compact with action "keep_working" to compact when this turn ends and resume unfinished work, or "after_turn" to compact and stop. Then end the turn with a brief checkpoint naming the next step. If you are already writing your final answer, finish it first; compaction never happens mid-turn.',
+  } as const;
+  const reminder = (percent: number, used: string, budget = "1,000,000") => {
+    const tier = percent >= 95 ? 95 : percent >= 85 ? 85 : percent >= 70 ? 70 : 50;
+    const left = (
+      Number(budget.replaceAll(",", "")) - Number(used.replaceAll(",", ""))
+    ).toLocaleString("en-US");
+    return Story.call(Provider.steerTurn, {
       threadId: worker,
       text: new RegExp(
-        `^\\[context-monitor\\] Context is at ${percent}% of the context budget \\(${used} of ${budget} tokens\\)\\. ` +
-          `At a natural breakpoint, call t3_thread_compact with action "keep_working" to compact when this turn ends and resume unfinished work, or "after_turn" to compact and stop\\. Then end the turn with a brief checkpoint\\. Continue the task normally\\.`,
+        `^${escape(
+          `[context-monitor] Context is at ${percent}% of the context budget (${used} of ${budget} tokens), so about ${left} tokens remain. ${reminderTails[tier]}`,
+        )}$`,
       ),
     });
+  };
   const delivered = [
     Story.succeed(Provider.steerTurn),
     Story.emit(Provider.steerUpdated(worker, { status: "completed" })),
@@ -93,6 +107,49 @@ describe("Spec: Context milestone reminders", () => {
       delivered,
       reading(900_000),
       sentReminders(3),
+      Story.emit(Provider.turnCompleted(worker)),
+    ),
+  );
+
+  it.effect("changes its words exactly at 50, 70, 85 and 95%, and never sends one twice", () =>
+    story(
+      Story.runningTurn(worker, "build the feature"),
+      reading(499_999),
+      sentReminders(0),
+      reading(500_000),
+      reminder(50, "500,000"),
+      delivered,
+      reading(699_999),
+      sentReminders(1),
+      reading(700_000),
+      reminder(70, "700,000"),
+      delivered,
+      reading(849_999),
+      sentReminders(2),
+      reading(850_000),
+      reminder(85, "850,000"),
+      delivered,
+      reading(949_999),
+      sentReminders(3),
+      reading(950_000),
+      reminder(95, "950,000"),
+      delivered,
+      reading(990_000),
+      sentReminders(4),
+      Story.emit(Provider.turnCompleted(worker)),
+    ),
+  );
+
+  it.effect("sends the words of the highest milestone when usage jumps past several", () =>
+    story(
+      Story.runningTurn(worker, "build the feature"),
+      // Past 50 and 70 at once: one pacing message, with the room that is really left.
+      reading(780_000),
+      reminder(78, "780,000"),
+      delivered,
+      sentReminders(1),
+      reading(800_000),
+      sentReminders(1),
       Story.emit(Provider.turnCompleted(worker)),
     ),
   );

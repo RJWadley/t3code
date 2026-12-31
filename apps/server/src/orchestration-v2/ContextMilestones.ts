@@ -85,18 +85,51 @@ export function contextTier(used: number, budget: number): number {
   return CONTEXT_MILESTONES.findLast((percent) => used >= (budget * percent) / 100) ?? 0;
 }
 
+/**
+ * What the agent is told at `tier`. Below 85 it is a pacing note: how much room is left, with no
+ * compaction advice and nothing to report. From 85 it asks for compaction, which the tool only runs
+ * when the turn ends, so the agent finishes any answer it is writing first.
+ */
 export function contextReminderText(
   _threadId: string,
   percent: number,
   used: number,
   budget: number,
+  tier: number = percent,
 ): string {
   const tokens = (value: number) => Math.trunc(value).toLocaleString("en-US");
-  return (
+  const remaining = Math.max(0, budget - used);
+  const head =
     `[context-monitor] Context is at ${percent}% of the context budget (${tokens(used)} of ` +
-    `${tokens(budget)} tokens). At a natural breakpoint, call t3_thread_compact with action ` +
-    `"keep_working" to compact when this turn ends and resume unfinished work, or "after_turn" ` +
-    `to compact and stop. Then end the turn with a brief checkpoint. Continue the task normally.`
+    `${tokens(budget)} tokens), so about ${tokens(remaining)} tokens remain.`;
+  if (tier >= 95) {
+    return (
+      `${head} Compact before any further substantial work: at the nearest breakpoint, call ` +
+      `t3_thread_compact with action "keep_working" to compact when this turn ends and resume ` +
+      `unfinished work, or "after_turn" to compact and stop. Then end the turn with a brief ` +
+      `checkpoint naming the next step. If you are already writing your final answer, finish it ` +
+      `first; compaction never happens mid-turn.`
+    );
+  }
+  if (tier >= 85) {
+    return (
+      `${head} Plan to compact soon. At a natural breakpoint, call t3_thread_compact with action ` +
+      `"keep_working" to compact when this turn ends and resume unfinished work, or "after_turn" ` +
+      `to compact and stop, then end the turn with a brief checkpoint naming the next step. ` +
+      `Until then, keep working normally.`
+    );
+  }
+  if (tier >= 70) {
+    return (
+      `${head} Use the room that remains: weigh what is done against what is left, and plan your ` +
+      `next steps around it. Nothing needs to change and there is nothing to report to the user. ` +
+      `Do not rush or cut scope; keep working.`
+    );
+  }
+  return (
+    `${head} This is only for your own pacing: judge how your progress compares with the work ` +
+    `still ahead, and keep working as you are. Nothing needs to change and there is nothing to ` +
+    `report to the user. Do not rush or cut scope.`
   );
 }
 

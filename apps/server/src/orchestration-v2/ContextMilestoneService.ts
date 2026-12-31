@@ -214,7 +214,7 @@ export const make = Effect.gen(function* () {
         commandId: CommandId.make(`server:context-milestone:${key}`),
         threadId,
         messageId: MessageId.make(`message:context-milestone:${key}`),
-        text: contextReminderText(threadId, percent, usage.usedTokens, budget),
+        text: contextReminderText(threadId, percent, usage.usedTokens, budget, tier),
         notification: {
           source: {
             kind: "system",

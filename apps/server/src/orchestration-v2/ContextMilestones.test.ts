@@ -47,10 +47,50 @@ describe("contextTier", () => {
 });
 
 describe("contextReminderText", () => {
-  it("quotes the real percent with grouped token counts and the thread's own id", () => {
-    expect(contextReminderText("t1", 87, 870_000, 1_000_000)).toBe(
-      '[context-monitor] Context is at 87% of the context budget (870,000 of 1,000,000 tokens). At a natural breakpoint, call t3_thread_compact with action "keep_working" to compact when this turn ends and resume unfinished work, or "after_turn" to compact and stop. Then end the turn with a brief checkpoint. Continue the task normally.',
+  const compaction = /t3_thread_compact|compact|keep_working|after_turn/i;
+  const head = (percent: number, used: string, budget: string, left: string) =>
+    `[context-monitor] Context is at ${percent}% of the context budget (${used} of ${budget} tokens), so about ${left} tokens remain.`;
+
+  it("paces the agent at 50% with the room left, and says nothing of compaction", () => {
+    const text = contextReminderText("t1", 52, 520_000, 1_000_000, 50);
+    expect(text).toBe(
+      `${head(52, "520,000", "1,000,000", "480,000")} This is only for your own pacing: judge how your progress compares with the work still ahead, and keep working as you are. Nothing needs to change and there is nothing to report to the user. Do not rush or cut scope.`,
     );
+    expect(text).not.toMatch(compaction);
+  });
+
+  it("asks at 70% to plan the next steps around the room left, still without compaction", () => {
+    const text = contextReminderText("t1", 73, 730_000, 1_000_000, 70);
+    expect(text).toBe(
+      `${head(73, "730,000", "1,000,000", "270,000")} Use the room that remains: weigh what is done against what is left, and plan your next steps around it. Nothing needs to change and there is nothing to report to the user. Do not rush or cut scope; keep working.`,
+    );
+    expect(text).not.toMatch(compaction);
+  });
+
+  it("first advises compaction at 85%, as a plan for a natural breakpoint", () => {
+    expect(contextReminderText("t1", 87, 870_000, 1_000_000, 85)).toBe(
+      `${head(87, "870,000", "1,000,000", "130,000")} Plan to compact soon. At a natural breakpoint, call t3_thread_compact with action "keep_working" to compact when this turn ends and resume unfinished work, or "after_turn" to compact and stop, then end the turn with a brief checkpoint naming the next step. Until then, keep working normally.`,
+    );
+  });
+
+  it("is strongest at 95%, and never asks to cut off an answer being written", () => {
+    const text = contextReminderText("t1", 96, 960_000, 1_000_000, 95);
+    expect(text).toBe(
+      `${head(96, "960,000", "1,000,000", "40,000")} Compact before any further substantial work: at the nearest breakpoint, call t3_thread_compact with action "keep_working" to compact when this turn ends and resume unfinished work, or "after_turn" to compact and stop. Then end the turn with a brief checkpoint naming the next step. If you are already writing your final answer, finish it first; compaction never happens mid-turn.`,
+    );
+  });
+
+  it("picks the words by the milestone crossed, not the percent, and never reports negative room", () => {
+    // A jump past several milestones sends the highest one.
+    expect(contextReminderText("t1", 96, 960_000, 1_000_000, 70)).toContain("Use the room");
+    expect(contextReminderText("t1", 120, 1_200_000, 1_000_000, 95)).toContain("about 0 tokens");
+  });
+
+  it("measures the room against a custom threshold budget", () => {
+    // A 400,000-token threshold: 85% is 340,000, and 60,000 remain.
+    const text = contextReminderText("t1", 85, 340_000, 400_000, 85);
+    expect(text).toContain("(340,000 of 400,000 tokens), so about 60,000 tokens remain.");
+    expect(text).toContain("Plan to compact soon.");
   });
 });
 
