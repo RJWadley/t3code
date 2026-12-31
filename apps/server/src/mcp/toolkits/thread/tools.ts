@@ -125,6 +125,20 @@ const LeadThreadTool = Tool.make("t3_lead_thread", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.leadsOnly);
 
+/** The name a session may still hold from before leads were captains. Calls work; no list offers it. */
+const LegacyCaptainThreadTool = Tool.make("t3_captain_thread", {
+  ...commandTool,
+  description: "Old name of t3_lead_thread; takes the same input.",
+  parameters: Schema.Struct({
+    threadId: ThreadId,
+    action: Schema.Literals(["take_over", "give_back"]),
+  }),
+})
+  .annotate(Tool.Title, "Take over a thread")
+  .annotate(Tool.Strict, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.leadsOnly);
+
 const queueEntry = Schema.Struct({
   queuedRunId: RunId,
   text: Schema.String,
@@ -355,6 +369,7 @@ export const ThreadToolkit = Toolkit.make(
   ThreadTransferTool,
   ThreadOrganizeTool,
   LeadThreadTool,
+  LegacyCaptainThreadTool,
   ThreadGroupTool,
   PendingRequestTool,
   QueueTool,

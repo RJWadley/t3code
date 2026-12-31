@@ -194,6 +194,38 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
+const takeOverOrGiveBack = Effect.fn("ThreadToolkit.takeOverOrGiveBack")(function* (input: {
+  readonly threadId: ThreadId;
+  readonly action: "take_over" | "give_back";
+}) {
+  const { threads, projection, caller } = yield* readThread(input.threadId);
+  const { id, lineage } = projection.thread;
+  if (caller === undefined || caller.lead == null) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Only a lead can take over or give back threads.",
+    });
+  }
+  if (input.action === "give_back" && lineage.parentThreadId !== caller.id) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "You do not run this thread, so you cannot give it back.",
+    });
+  }
+  const result = yield* threads
+    .dispatch({
+      type: "thread.lead.assign",
+      commandId: yield* newCommandId(),
+      threadId: id,
+      byLead: true,
+      ...(input.action === "take_over"
+        ? { leadThreadId: caller.id }
+        : { leadThreadId: null, expectedLeadThreadId: caller.id }),
+    })
+    .pipe(Effect.mapError(dispatchFailure));
+  return { sequence: result.sequence };
+});
+
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
@@ -634,36 +666,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       return { sequence: result.sequence };
     }),
   ),
-  t3_lead_thread: writesThread((input) =>
-    Effect.gen(function* () {
-      const { threads, projection, caller } = yield* readThread(input.threadId);
-      const { id, lineage } = projection.thread;
-      if (caller === undefined || caller.lead == null) {
-        return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: "Only a lead can take over or give back threads.",
-        });
-      }
-      if (input.action === "give_back" && lineage.parentThreadId !== caller.id) {
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "You do not run this thread, so you cannot give it back.",
-        });
-      }
-      const result = yield* threads
-        .dispatch({
-          type: "thread.lead.assign",
-          commandId: yield* newCommandId(),
-          threadId: id,
-          byLead: true,
-          ...(input.action === "take_over"
-            ? { leadThreadId: caller.id }
-            : { leadThreadId: null, expectedLeadThreadId: caller.id }),
-        })
-        .pipe(Effect.mapError(dispatchFailure));
-      return { sequence: result.sequence };
-    }),
-  ),
+  t3_lead_thread: writesThread(takeOverOrGiveBack),
+  // A session that cached the tool under the name it had while leads were captains.
+  t3_captain_thread: writesThread(takeOverOrGiveBack),
   t3_thread_group: writesThread((input) =>
     Effect.gen(function* () {
       yield* threadGroupsOn;

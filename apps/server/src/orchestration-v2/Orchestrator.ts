@@ -1,4 +1,5 @@
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
+import { isLeadMovedMessageId } from "@t3tools/shared/legacyCaptain";
 
 import {
   type GuestShareId,
@@ -3197,7 +3198,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     notification: OrchestrationV2ThreadProjection["messages"][number]["notification"],
   ) {
     // Another message told the lead of its moved threads already, or the moves were undone.
-    if (messageId.startsWith("message:lead-moved:")) {
+    if (isLeadMovedMessageId(messageId)) {
       const threadId = projection.thread.id;
       const untold = yield* readUntoldMoves(projectionStore, threadId).pipe(
         Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),

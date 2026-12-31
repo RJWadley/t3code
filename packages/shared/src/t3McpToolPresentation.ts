@@ -428,6 +428,12 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Give back", "Giving back", "Gave back", "a thread"],
     "thread-organize",
   ),
+  // Transcripts written while leads were called captains still name these tools.
+  t3_captain_thread: tool(["Take over", "Taking over", "Took over", "a thread"], "thread-organize"),
+  t3_captain_thread_give_back: tool(
+    ["Give back", "Giving back", "Gave back", "a thread"],
+    "thread-organize",
+  ),
   t3_thread_group: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
   t3_thread_update: tool(["Update", "Updating", "Updated", "T3 thread metadata"], "thread-update"),
   t3_worktree_list: tool(["List", "Listing", "Listed", "workspace branches"], "worktree-list"),
@@ -577,6 +583,7 @@ const asSummaryInput = (input: unknown): SummaryInput | undefined =>
 const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefined>> = {
   preview_act: (action) => `preview_${action}`,
   t3_lead_thread: (action) => `t3_lead_thread_${action}`,
+  t3_captain_thread: (action) => `t3_captain_thread_${action}`,
   t3_queue: (action) => `t3_queue_${action}`,
   t3_pending_request: (action) => `t3_pending_request_${action}`,
   t3_thread_transfer: (action) =>

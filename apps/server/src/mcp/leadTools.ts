@@ -33,5 +33,8 @@ export const LEAD_TOOLS: ReadonlySet<string> = new Set<T3McpToolId>([
   "t3_thread_compact",
 ]);
 
+/** Callable, never listed: a lead's session may still name its tool by the old name. */
+export const LEGACY_LEAD_CALLS: ReadonlySet<string> = new Set<T3McpToolId>(["t3_captain_thread"]);
+
 export const LEAD_TOOL_REFUSAL =
   "Leads cannot use this tool; delegate the work with `delegate_task` or `t3_thread_send` instead.";

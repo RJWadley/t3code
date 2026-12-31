@@ -1,0 +1,299 @@
+{
+  "orchestration_command_receipts": {
+    "columns": [
+      "command_id",
+      "aggregate_kind",
+      "aggregate_id",
+      "accepted_at",
+      "result_sequence",
+      "status",
+      "error",
+      "command_type"
+    ],
+    "rows": [
+      {
+        "accepted_at": "1970-01-01T00:00:00.000Z",
+        "aggregate_id": "thread:kept-captain",
+        "aggregate_kind": "thread",
+        "command_id": "legacy-dump:ask-user:3",
+        "command_type": "captain_question.record",
+        "error": null,
+        "result_sequence": "20",
+        "status": "accepted"
+      },
+      {
+        "accepted_at": "1970-01-01T00:00:10.000Z",
+        "aggregate_id": "thread:moved-thread",
+        "aggregate_kind": "thread",
+        "command_id": "legacy-dump:move-to-captain:6",
+        "command_type": "thread.captain.assign",
+        "error": null,
+        "result_sequence": "56",
+        "status": "accepted"
+      },
+      {
+        "accepted_at": "1970-01-01T00:00:20.000Z",
+        "aggregate_id": "thread:moved-thread",
+        "aggregate_kind": "thread",
+        "command_id": "legacy-dump:remove-from-captain:8",
+        "command_type": "thread.captain.assign",
+        "error": null,
+        "result_sequence": "78",
+        "status": "accepted"
+      },
+      {
+        "accepted_at": "1970-01-01T00:01:30.000Z",
+        "aggregate_id": "thread:ended-captain",
+        "aggregate_kind": "thread",
+        "command_id": "legacy-dump:captain:11",
+        "command_type": "thread.captain.set",
+        "error": null,
+        "result_sequence": "106",
+        "status": "accepted"
+      },
+      {
+        "accepted_at": "1970-01-01T00:02:30.000Z",
+        "aggregate_id": "thread:ended-captain",
+        "aggregate_kind": "thread",
+        "command_id": "legacy-dump:captain:12",
+        "command_type": "thread.captain.set",
+        "error": null,
+        "result_sequence": "108",
+        "status": "accepted"
+      }
+    ]
+  },
+  "orchestration_events": {
+    "columns": [
+      "sequence",
+      "event_id",
+      "aggregate_kind",
+      "stream_id",
+      "stream_version",
+      "event_type",
+      "occurred_at",
+      "command_id",
+      "causation_event_id",
+      "correlation_id",
+      "actor_kind",
+      "payload_json",
+      "metadata_json",
+      "application_event_version"
+    ],
+    "rows": [
+      {
+        "actor_kind": "server",
+        "aggregate_kind": "thread",
+        "application_event_version": "2",
+        "causation_event_id": null,
+        "command_id": "legacy-dump:create:1",
+        "correlation_id": "legacy-dump:create:1",
+        "event_id": "event:00000000-0000-72e5-98c7-ceac6a44e7b8",
+        "event_type": "thread.created",
+        "metadata_json": "{\"providerInstanceId\":\"codex\"}",
+        "occurred_at": "1970-01-01T00:00:00.000Z",
+        "payload_json": "{\"createdBy\":\"user\",\"creationSource\":\"web\",\"id\":\"thread:kept-captain\",\"projectId\":\"project:legacy-dump\",\"title\":\"thread:kept-captain\",\"providerInstanceId\":\"codex\",\"modelSelection\":{\"instanceId\":\"codex\",\"model\":\"test-model\"},\"runtimeMode\":\"full-access\",\"interactionMode\":\"default\",\"branch\":null,\"worktreePath\":null,\"pullRequests\":[],\"activeProviderThreadId\":null,\"lineage\":{\"parentThreadId\":null,\"relationshipToParent\":null,\"rootThreadId\":\"thread:kept-captain\"},\"forkedFrom\":null,\"createdAt\":\"1970-01-01T00:00:00.000Z\",\"updatedAt\":\"1970-01-01T00:00:00.000Z\",\"archivedAt\":null,\"settledOverride\":null,\"settledAt\":null,\"snoozedUntil\":null,\"snoozedAt\":null,\"captain\":{\"promotedAt\":\"1970-01-01T00:00:00.000Z\"},\"lastVisitedAt\":null,\"deletedAt\":null}",
+        "sequence": "1",
+        "stream_id": "thread:kept-captain",
+        "stream_version": "0"
+      },
+      {
+        "actor_kind": "server",
+        "aggregate_kind": "thread",
+        "application_event_version": "2",
+        "causation_event_id": null,
+        "command_id": "legacy-dump:send:2",
+        "correlation_id": "legacy-dump:send:2",
+        "event_id": "event:00000000-0000-72e5-98c7-cead44b8c7e2",
+        "event_type": "thread.metadata-updated",
+        "metadata_json": "{\"providerInstanceId\":\"codex\"}",
+        "occurred_at": "1970-01-01T00:00:00.000Z",
+        "payload_json": "{\"createdBy\":\"user\",\"creationSource\":\"web\",\"id\":\"thread:kept-captain\",\"projectId\":\"project:legacy-dump\",\"title\":\"thread:kept-captain\",\"providerInstanceId\":\"codex\",\"modelSelection\":{\"instanceId\":\"codex\",\"model\":\"test-model\"},\"runtimeMode\":\"full-access\",\"interactionMode\":\"default\",\"branch\":null,\"worktreePath\":null,\"pullRequests\":[],\"activeProviderThreadId\":null,\"lineage\":{\"parentThreadId\":null,\"relationshipToParent\":null,\"rootThreadId\":\"thread:kept-captain\"},\"forkedFrom\":null,\"createdAt\":\"1970-01-01T00:00:00.000Z\",\"updatedAt\":\"1970-01-01T00:00:00.000Z\",\"archivedAt\":null,\"settledOverride\":null,\"settledAt\":null,\"snoozedUntil\":null,\"snoozedAt\":null,\"captain\":{\"promotedAt\":\"1970-01-01T00:00:00.000Z\"},\"lastVisitedAt\":\"1969-12-31T23:59:59.999Z\",\"deletedAt\":null}",
+        "sequence": "2",
+        "stream_id": "thread:kept-captain",
+        "stream_version": "1"
+      },
+      {
+        "actor_kind": "server",
+        "aggregate_kind": "thread",
+        "application_event_version": "2",
+        "causation_event_id": null,
+        "command_id": "legacy-dump:move-to-captain:6",
+        "correlation_id": "legacy-dump:move-to-captain:6",
+        "event_id": "event:00000000-2710-7603-9ef1-f63f4a8d0d92",
+        "event_type": "turn-item.updated",
+        "metadata_json": "{}",
+        "occurred_at": "1970-01-01T00:00:10.000Z",
+        "payload_json": "{\"id\":\"turn-item:captain-role:legacy-dump:move-to-captain:6:thread:moved-thread\",\"threadId\":\"thread:kept-captain\",\"runId\":null,\"nodeId\":null,\"providerThreadId\":null,\"providerTurnId\":null,\"nativeItemRef\":null,\"parentItemId\":null,\"ordinal\":1000005,\"status\":\"completed\",\"title\":null,\"startedAt\":\"1970-01-01T00:00:10.000Z\",\"completedAt\":\"1970-01-01T00:00:10.000Z\",\"updatedAt\":\"1970-01-01T00:00:10.000Z\",\"type\":\"system_notice\",\"message\":\"Took over thread:moved-thread\",\"level\":\"info\",\"captainThread\":{\"threadId\":\"thread:moved-thread\",\"title\":\"thread:moved-thread\",\"taken\":true,\"told\":false}}",
+        "sequence": "56",
+        "stream_id": "thread:kept-captain",
+        "stream_version": "29"
+      },
+      {
+        "actor_kind": "server",
+        "aggregate_kind": "thread",
+        "application_event_version": "2",
+        "causation_event_id": null,
+        "command_id": "legacy-dump:send:7",
+        "correlation_id": "legacy-dump:send:7",
+        "event_id": "event:00000000-2710-7603-9ef1-f64b74effac3",
+        "event_type": "turn-item.updated",
+        "metadata_json": "{}",
+        "occurred_at": "1970-01-01T00:00:10.000Z",
+        "payload_json": "{\"id\":\"turn-item:captain-said:legacy-dump:send:3\",\"threadId\":\"thread:kept-captain\",\"runId\":null,\"nodeId\":null,\"providerThreadId\":null,\"providerTurnId\":null,\"nativeItemRef\":null,\"parentItemId\":null,\"ordinal\":1,\"status\":\"completed\",\"title\":null,\"startedAt\":\"1970-01-01T00:00:10.000Z\",\"completedAt\":\"1970-01-01T00:00:10.000Z\",\"updatedAt\":\"1970-01-01T00:00:10.000Z\",\"type\":\"system_notice\",\"message\":\"You wrote to thread:moved-thread\",\"level\":\"info\",\"captainThread\":{\"threadId\":\"thread:moved-thread\",\"title\":\"thread:moved-thread\",\"taken\":true,\"told\":false,\"said\":\"is main green?\"}}",
+        "sequence": "68",
+        "stream_id": "thread:kept-captain",
+        "stream_version": "33"
+      },
+      {
+        "actor_kind": "server",
+        "aggregate_kind": "thread",
+        "application_event_version": "2",
+        "causation_event_id": null,
+        "command_id": "legacy-dump:remove-from-captain:8",
+        "correlation_id": "legacy-dump:remove-from-captain:8",
+        "event_id": "event:00000000-4e20-70df-a46e-cf8aa6807d79",
+        "event_type": "turn-item.updated",
+        "metadata_json": "{}",
+        "occurred_at": "1970-01-01T00:00:20.000Z",
+        "payload_json": "{\"id\":\"turn-item:captain-role:legacy-dump:move-to-captain:6:thread:moved-thread\",\"threadId\":\"thread:kept-captain\",\"runId\":null,\"nodeId\":null,\"providerThreadId\":null,\"providerTurnId\":null,\"nativeItemRef\":null,\"parentItemId\":null,\"ordinal\":1000005,\"status\":\"cancelled\",\"title\":null,\"startedAt\":\"1970-01-01T00:00:10.000Z\",\"completedAt\":\"1970-01-01T00:00:10.000Z\",\"updatedAt\":\"1970-01-01T00:00:20.000Z\",\"type\":\"system_notice\",\"message\":\"Took over thread:moved-thread\",\"level\":\"info\",\"captainThread\":{\"threadId\":\"thread:moved-thread\",\"title\":\"thread:moved-thread\",\"taken\":true,\"told\":false}}",
+        "sequence": "75",
+        "stream_id": "thread:kept-captain",
+        "stream_version": "34"
+      },
+      {
+        "actor_kind": "server",
+        "aggregate_kind": "thread",
+        "application_event_version": "2",
+        "causation_event_id": null,
+        "command_id": "legacy-dump:captain:11",
+        "correlation_id": "legacy-dump:captain:11",
+        "event_id": "event:00000001-5f90-72ea-be54-79e4631b1e7f",
+        "event_type": "thread.tool-overrides-updated",
+        "metadata_json": "{\"providerInstanceId\":\"codex\"}",
+        "occurred_at": "1970-01-01T00:01:30.000Z",
+        "payload_json": "{\"createdBy\":\"user\",\"creationSource\":\"web\",\"id\":\"thread:ended-captain\",\"projectId\":\"project:legacy-dump\",\"title\":\"thread:ended-captain\",\"providerInstanceId\":\"codex\",\"modelSelection\":{\"instanceId\":\"codex\",\"model\":\"test-model\"},\"runtimeMode\":\"full-access\",\"interactionMode\":\"default\",\"branch\":null,\"worktreePath\":null,\"pullRequests\":[],\"activeProviderThreadId\":\"provider-thread:Z9-kFEQm40aKkJ13-iL1Jz\",\"lineage\":{\"parentThreadId\":null,\"relationshipToParent\":null,\"rootThreadId\":\"thread:ended-captain\"},\"forkedFrom\":null,\"createdAt\":\"1970-01-01T00:00:30.000Z\",\"updatedAt\":\"1970-01-01T00:01:30.000Z\",\"archivedAt\":null,\"settledOverride\":null,\"settledAt\":null,\"snoozedUntil\":null,\"snoozedAt\":null,\"captain\":{\"promotedAt\":\"1970-01-01T00:01:30.000Z\"},\"captainEndedAt\":null,\"lastVisitedAt\":\"1970-01-01T00:00:29.999Z\",\"deletedAt\":null}",
+        "sequence": "104",
+        "stream_id": "thread:ended-captain",
+        "stream_version": "25"
+      },
+      {
+        "actor_kind": "server",
+        "aggregate_kind": "thread",
+        "application_event_version": "2",
+        "causation_event_id": null,
+        "command_id": "legacy-dump:captain:12",
+        "correlation_id": "legacy-dump:captain:12",
+        "event_id": "event:00000002-49f0-737f-98de-7134752d9911",
+        "event_type": "thread.tool-overrides-updated",
+        "metadata_json": "{\"providerInstanceId\":\"codex\"}",
+        "occurred_at": "1970-01-01T00:02:30.000Z",
+        "payload_json": "{\"createdBy\":\"user\",\"creationSource\":\"web\",\"id\":\"thread:ended-captain\",\"projectId\":\"project:legacy-dump\",\"title\":\"thread:ended-captain\",\"providerInstanceId\":\"codex\",\"modelSelection\":{\"instanceId\":\"codex\",\"model\":\"test-model\"},\"runtimeMode\":\"full-access\",\"interactionMode\":\"default\",\"branch\":null,\"worktreePath\":null,\"pullRequests\":[],\"activeProviderThreadId\":\"provider-thread:Z9-kFEQm40aKkJ13-iL1Jz\",\"lineage\":{\"parentThreadId\":null,\"relationshipToParent\":null,\"rootThreadId\":\"thread:ended-captain\"},\"forkedFrom\":null,\"createdAt\":\"1970-01-01T00:00:30.000Z\",\"updatedAt\":\"1970-01-01T00:02:30.000Z\",\"archivedAt\":null,\"settledOverride\":null,\"settledAt\":null,\"snoozedUntil\":null,\"snoozedAt\":null,\"captain\":null,\"captainEndedAt\":\"1970-01-01T00:02:30.000Z\",\"lastVisitedAt\":\"1970-01-01T00:00:29.999Z\",\"deletedAt\":null}",
+        "sequence": "107",
+        "stream_id": "thread:ended-captain",
+        "stream_version": "28"
+      }
+    ]
+  },
+  "orchestration_v2_projection_threads": {
+    "columns": [
+      "thread_id",
+      "project_id",
+      "title",
+      "default_provider",
+      "runtime_mode",
+      "interaction_mode",
+      "active_provider_thread_id",
+      "created_at",
+      "updated_at",
+      "archived_at",
+      "deleted_at",
+      "payload_json",
+      "provider_instance_id",
+      "fork_run_ids_json"
+    ],
+    "rows": [
+      {
+        "active_provider_thread_id": "provider-thread:D7Ch198oiTylCos9ojCT-5",
+        "archived_at": null,
+        "created_at": "1970-01-01T00:00:00.000Z",
+        "default_provider": "codex",
+        "deleted_at": null,
+        "fork_run_ids_json": null,
+        "interaction_mode": "default",
+        "payload_json": "{\"createdBy\":\"user\",\"creationSource\":\"web\",\"id\":\"thread:kept-captain\",\"projectId\":\"project:legacy-dump\",\"title\":\"thread:kept-captain\",\"providerInstanceId\":\"codex\",\"modelSelection\":{\"instanceId\":\"codex\",\"model\":\"test-model\"},\"runtimeMode\":\"full-access\",\"interactionMode\":\"default\",\"branch\":null,\"worktreePath\":null,\"pullRequests\":[],\"activeProviderThreadId\":\"provider-thread:D7Ch198oiTylCos9ojCT-5\",\"lineage\":{\"parentThreadId\":null,\"relationshipToParent\":null,\"rootThreadId\":\"thread:kept-captain\"},\"forkedFrom\":null,\"createdAt\":\"1970-01-01T00:00:00.000Z\",\"updatedAt\":\"1970-01-01T00:00:00.000Z\",\"archivedAt\":null,\"settledOverride\":null,\"settledAt\":null,\"snoozedUntil\":null,\"snoozedAt\":null,\"captain\":{\"promotedAt\":\"1970-01-01T00:00:00.000Z\"},\"lastVisitedAt\":\"1969-12-31T23:59:59.999Z\",\"deletedAt\":null}",
+        "project_id": "project:legacy-dump",
+        "provider_instance_id": "codex",
+        "runtime_mode": "full-access",
+        "thread_id": "thread:kept-captain",
+        "title": "thread:kept-captain",
+        "updated_at": "1970-01-01T00:00:20.000Z"
+      },
+      {
+        "active_provider_thread_id": "provider-thread:Z9-kFEQm40aKkJ13-iL1Jz",
+        "archived_at": null,
+        "created_at": "1970-01-01T00:00:30.000Z",
+        "default_provider": "codex",
+        "deleted_at": null,
+        "fork_run_ids_json": null,
+        "interaction_mode": "default",
+        "payload_json": "{\"createdBy\":\"user\",\"creationSource\":\"web\",\"id\":\"thread:ended-captain\",\"projectId\":\"project:legacy-dump\",\"title\":\"thread:ended-captain\",\"providerInstanceId\":\"codex\",\"modelSelection\":{\"instanceId\":\"codex\",\"model\":\"test-model\"},\"runtimeMode\":\"full-access\",\"interactionMode\":\"default\",\"branch\":null,\"worktreePath\":null,\"pullRequests\":[],\"activeProviderThreadId\":\"provider-thread:Z9-kFEQm40aKkJ13-iL1Jz\",\"lineage\":{\"parentThreadId\":null,\"relationshipToParent\":null,\"rootThreadId\":\"thread:ended-captain\"},\"forkedFrom\":null,\"createdAt\":\"1970-01-01T00:00:30.000Z\",\"updatedAt\":\"1970-01-01T00:02:30.000Z\",\"archivedAt\":null,\"settledOverride\":null,\"settledAt\":null,\"snoozedUntil\":null,\"snoozedAt\":null,\"captain\":null,\"captainEndedAt\":\"1970-01-01T00:02:30.000Z\",\"lastVisitedAt\":\"1970-01-01T00:00:29.999Z\",\"deletedAt\":null}",
+        "project_id": "project:legacy-dump",
+        "provider_instance_id": "codex",
+        "runtime_mode": "full-access",
+        "thread_id": "thread:ended-captain",
+        "title": "thread:ended-captain",
+        "updated_at": "1970-01-01T00:02:30.000Z"
+      }
+    ]
+  },
+  "orchestration_v2_projection_turn_items": {
+    "columns": [
+      "turn_item_id",
+      "thread_id",
+      "run_id",
+      "node_id",
+      "provider_thread_id",
+      "provider_turn_id",
+      "parent_item_id",
+      "ordinal",
+      "type",
+      "status",
+      "updated_at",
+      "payload_json",
+      "inline_work_output"
+    ],
+    "rows": [
+      {
+        "inline_work_output": "0",
+        "node_id": null,
+        "ordinal": "1000005",
+        "parent_item_id": null,
+        "payload_json": "{\"id\":\"turn-item:captain-role:legacy-dump:move-to-captain:6:thread:moved-thread\",\"threadId\":\"thread:kept-captain\",\"runId\":null,\"nodeId\":null,\"providerThreadId\":null,\"providerTurnId\":null,\"nativeItemRef\":null,\"parentItemId\":null,\"ordinal\":1000005,\"status\":\"cancelled\",\"title\":null,\"startedAt\":\"1970-01-01T00:00:10.000Z\",\"completedAt\":\"1970-01-01T00:00:10.000Z\",\"updatedAt\":\"1970-01-01T00:00:20.000Z\",\"type\":\"system_notice\",\"message\":\"Took over thread:moved-thread\",\"level\":\"info\",\"captainThread\":{\"threadId\":\"thread:moved-thread\",\"title\":\"thread:moved-thread\",\"taken\":true,\"told\":false}}",
+        "provider_thread_id": null,
+        "provider_turn_id": null,
+        "run_id": null,
+        "status": "cancelled",
+        "thread_id": "thread:kept-captain",
+        "turn_item_id": "turn-item:captain-role:legacy-dump:move-to-captain:6:thread:moved-thread",
+        "type": "system_notice",
+        "updated_at": "1970-01-01T00:00:20.000Z"
+      },
+      {
+        "inline_work_output": "0",
+        "node_id": null,
+        "ordinal": "1",
+        "parent_item_id": null,
+        "payload_json": "{\"id\":\"turn-item:captain-said:legacy-dump:send:3\",\"threadId\":\"thread:kept-captain\",\"runId\":null,\"nodeId\":null,\"providerThreadId\":null,\"providerTurnId\":null,\"nativeItemRef\":null,\"parentItemId\":null,\"ordinal\":1,\"status\":\"completed\",\"title\":null,\"startedAt\":\"1970-01-01T00:00:10.000Z\",\"completedAt\":\"1970-01-01T00:00:10.000Z\",\"updatedAt\":\"1970-01-01T00:00:10.000Z\",\"type\":\"system_notice\",\"message\":\"You wrote to thread:moved-thread\",\"level\":\"info\",\"captainThread\":{\"threadId\":\"thread:moved-thread\",\"title\":\"thread:moved-thread\",\"taken\":true,\"told\":false,\"said\":\"is main green?\"}}",
+        "provider_thread_id": null,
+        "provider_turn_id": null,
+        "run_id": null,
+        "status": "completed",
+        "thread_id": "thread:kept-captain",
+        "turn_item_id": "turn-item:captain-said:legacy-dump:send:3",
+        "type": "system_notice",
+        "updated_at": "1970-01-01T00:00:10.000Z"
+      }
+    ]
+  }
+}

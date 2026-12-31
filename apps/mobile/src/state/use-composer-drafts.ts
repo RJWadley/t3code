@@ -1,4 +1,5 @@
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
+import { upgradeLegacyCaptainStartFlag } from "@t3tools/contracts/legacyCaptain";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { withoutVoiceReferences } from "@t3tools/client-runtime/user-message";
@@ -632,7 +633,9 @@ const ComposerDraftSchema = Schema.Struct({
   group: Schema.optional(ThreadGroupSchema),
 });
 
-const decodeComposerDraft = Schema.decodeUnknownOption(ComposerDraftSchema);
+const decodeSavedComposerDraft = Schema.decodeUnknownOption(ComposerDraftSchema);
+const decodeComposerDraft = (raw: unknown) =>
+  decodeSavedComposerDraft(upgradeLegacyCaptainStartFlag(raw));
 const decodeModelSelection = Schema.decodeUnknownOption(ModelSelectionSchema);
 const decodeModelOptionMemory = Schema.decodeUnknownOption(ModelOptionMemory);
 

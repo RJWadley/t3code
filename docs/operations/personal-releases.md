@@ -131,3 +131,20 @@ Each upstream migration is recorded under its upstream id plus one for every for
 - **Tests keep upstream's numbers.** `runMigrations({ toMigrationInclusive: N })` takes an upstream id and runs everything up to the id recorded for it, so upstream's per-migration tests merge unchanged. A fork migration has no upstream id to stop at, so a target computed from the recorded head wants `upstreamMigrationId(head - 1)`, as `Sqlite.test.ts` does; `MigrationsFork.test.ts` fails on a target written as the head itself.
 - **A merge can still need a hand** when upstream starts naming an id in `LATEST_DEADLINE_BREAKING_MIGRATION_ID`, `LONG_MIGRATION_IDS` or the prefetch list at or past the first fork id. `MigrationsFork.test.ts` fails on it, which stops the nightly before it builds. Map the id with `runtimeMigrationId`.
 - **A database written by an upstream build** holds upstream's numbers, so this build refuses it with `would skip 192_ContextMilestones (recorded: …)`. An older fork build refuses a database that has run a newer migration. Restore a backup to go back.
+
+## Captain mode became T3 Leads
+
+The fork shipped the feature as Captain mode before upstream renamed it. `LeadRename` (`MigrationsFork/194_LeadRename.ts`) rewrites what a database stored under the old names: a thread's `captain` and `captainEndedAt`, a marker's `captainThread`, and the command types in receipts. Only top-level keys and exact type names change; ids that say `captain` stay, and the code that looks for one by prefix reads both (`packages/shared/src/legacyCaptain.ts`).
+
+Still read in the old names, applied where the data arrives so merging upstream never edits them (`packages/contracts/src/legacyCaptain.ts`, `packages/shared/src/legacyCaptain.ts`):
+
+- a `settings.json` with `captainModeEnabled`, and a managed policy that locks it (the lock carries to `leadsEnabled`; without that the policy would name a setting this build cannot manage);
+- a client or outbox that sends `thread.captain.set`, `thread.captain.assign` or `captain: true` on a new thread;
+- unsent drafts and queued messages that start a thread as a captain, on web and both mobile apps;
+- `/captain` in the composer, a transcript that names `t3_captain_thread`, and a session that still calls it (the lead can use it; no list offers it).
+
+This build always writes and sends the new names. A client or server from before the rename keeps working with it but sees no Leads: it does not read `leads` or `leadsEnabled`, and a new client reads an old server the same way. A move sends no role either way (`OrchestratorMcpThreadImportInput` has no lead field, pinned in `legacyCaptain.test.ts`), so an older peer receives the thread as an ordinary one. Going back to a build from before the rename needs the backup the updater takes, since the database holds the new names. Retire all of this when no database or peer from before the rename is left.
+
+**Numbering and order.** `LeadRename` is 194 because a build of nightly 7058 records upstream's 192 (`RunInstanceExecutionOrder`) as 193 and ships without Leads. A fork id must be above every id a shipped build recorded: before this lands in a candidate, set it to the newest shipped build's recorded head plus one (194 while 7058 is the newest) and pin it in `MigrationsFork.test.ts`.
+
+It must also land only on a tree that already has upstream's 192, that is, after the 7058 join. On a tree without it, 194 would leave 193 open, and a database that ran 194 first is refused by the build that brings 192 ("would skip 193_RunInstanceExecutionOrder"), which only a backup restore fixes. `withForkMigrations` therefore refuses a hole in the ids at startup, so that build cannot start and cannot write such a database.

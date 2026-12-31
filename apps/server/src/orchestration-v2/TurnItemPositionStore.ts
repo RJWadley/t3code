@@ -1,6 +1,6 @@
 import { RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
-import { LEAD_ROLE_ITEM_PREFIX } from "@t3tools/shared/toolOutput";
+import { isLeadRoleItemId } from "@t3tools/shared/legacyCaptain";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -143,7 +143,7 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           // lead's change of role are news. Clients would take a position ahead of the first run for history they have not
           // loaded, and drop it.
           ...(item.runId === null &&
-          (item.id.startsWith(LEAD_ROLE_ITEM_PREFIX) ||
+          (isLeadRoleItemId(item.id) ||
             (item.nodeId !== null &&
               (item.type === "approval_request" ||
                 item.type === "user_input_request" ||

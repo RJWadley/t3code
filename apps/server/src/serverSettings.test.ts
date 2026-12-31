@@ -262,6 +262,33 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     ),
   );
 
+  it.effect("keeps T3 Leads on for a settings file written while it was Captain mode", () =>
+    Effect.gen(function* () {
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const leads = Effect.map(
+        ServerSettingsModule.readServerSettingsFromDisk,
+        (settings) => settings.leadsEnabled,
+      );
+      assert.equal(yield* leads, false);
+      yield* fs.writeFileString(settingsPath, `{ "captainModeEnabled": true }`);
+      assert.equal(yield* leads, true);
+      // The file's own answer wins once both names are there.
+      yield* fs.writeFileString(
+        settingsPath,
+        `{ "captainModeEnabled": true, "leadsEnabled": false }`,
+      );
+      assert.equal(yield* leads, false);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "t3-settings-lead-" }),
+          ManagedPolicy.layerTest(),
+        ),
+      ),
+    ),
+  );
+
   it.effect("migrates saved token delivery to paragraph buffering without resetting settings", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

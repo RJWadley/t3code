@@ -2191,7 +2191,9 @@ function normalizePersistedDraftThreads(
             }
           : {}),
         ...(isThreadGroup(candidateDraftThread.group) ? { group: candidateDraftThread.group } : {}),
-        ...(candidateDraftThread.lead === true ? { lead: true } : {}),
+        ...(candidateDraftThread.lead === true || candidateDraftThread.captain === true
+          ? { lead: true }
+          : {}),
         promotedTo,
       };
     }

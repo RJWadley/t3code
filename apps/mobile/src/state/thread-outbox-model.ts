@@ -1,4 +1,5 @@
 import { type M, msg } from "gt-react-native";
+import { upgradeLegacyCaptainStartFlagIn } from "@t3tools/contracts/legacyCaptain";
 import {
   clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
@@ -85,7 +86,9 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   createdAt: IsoDateTime,
 });
 
-const decodeStoredQueuedThreadMessage = Schema.decodeUnknownSync(QueuedThreadMessageSchema);
+const decodeQueuedThreadMessageRecord = Schema.decodeUnknownSync(QueuedThreadMessageSchema);
+const decodeStoredQueuedThreadMessage = (raw: unknown) =>
+  decodeQueuedThreadMessageRecord(upgradeLegacyCaptainStartFlagIn(raw, "creation"));
 const encodeStoredQueuedThreadMessage = Schema.encodeUnknownSync(QueuedThreadMessageSchema);
 
 export interface QueuedThreadCreation {

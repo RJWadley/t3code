@@ -24,7 +24,10 @@ import {
 
 // The fork migrations that have shipped. A database already holds each of these ids, so this list
 // only grows, at the end, and an entry is never edited. Adding one here is the review step.
-const SHIPPED_FORK_MIGRATIONS: Array<readonly [number, string]> = [[192, "ContextMilestones"]];
+const SHIPPED_FORK_MIGRATIONS: Array<readonly [number, string]> = [
+  [192, "ContextMilestones"],
+  [194, "LeadRename"],
+];
 
 const firstForkId = SHIPPED_FORK_MIGRATIONS[0]![0];
 const lastForkId = SHIPPED_FORK_MIGRATIONS.at(-1)![0];
@@ -126,6 +129,29 @@ describe("fork migration numbering", () => {
       ]),
     );
     assert.throws(() => withForkMigrations(upstream, [[0, "A", load]]));
+  });
+
+  it("refuses a fork migration above upstream's newest, which would write a database that cannot upgrade", () => {
+    const load = () => Promise.resolve();
+    const upstream = [190, 191].map((id) => [id, `Up${id}`, load] as const);
+    // Upstream's 192 is not here yet: 194 would leave 193 open for it, and a database that ran 194
+    // first would refuse the build that brings 192 (recorded as 193).
+    assert.throws(
+      () =>
+        withForkMigrations(upstream, [
+          [192, "First", load],
+          [194, "Second", load],
+        ]),
+      /consecutive/,
+    );
+    const withNewest = [...upstream, [192, "Up192", load] as const];
+    assert.deepStrictEqual(
+      withForkMigrations(withNewest, [
+        [192, "First", load],
+        [194, "Second", load],
+      ]).map(([id]) => id),
+      [190, 191, 192, 193, 194],
+    );
   });
 
   it("registers a gap-free, ascending manifest with the shipped ids unchanged", () => {

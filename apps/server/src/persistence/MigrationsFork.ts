@@ -7,6 +7,7 @@ type Entry<Load> = readonly [id: number, name: string, load: Load];
 
 export const forkMigrations = [
   [192, "ContextMilestones", () => import("./MigrationsFork/192_ContextMilestones.ts")],
+  [194, "LeadRename", () => import("./MigrationsFork/194_LeadRename.ts")],
 ] as const;
 
 type ForkIds = ReadonlyArray<number>;
@@ -60,6 +61,15 @@ export function withForkMigrations<Load>(
   merged.forEach(([id], index) => {
     if (index > 0 && id === merged[index - 1]![0]) {
       throw new Error(`Two migrations would record id ${id}.`);
+    }
+    // A fork id above upstream's newest leaves ids open for the upstream migrations a later nightly
+    // brings. A database this build wrote would then hold the fork migration without them, and the
+    // build that has them refuses it ("would skip"). Start the build, and so write the database, only
+    // on a tree that already has upstream's migration before it.
+    if (index > 0 && id !== merged[index - 1]![0] + 1) {
+      throw new Error(
+        `Migration ids must be consecutive: ${id} follows ${merged[index - 1]![0]}. A fork migration may only land on a build that already has the upstream migrations below it.`,
+      );
     }
   });
   return merged;

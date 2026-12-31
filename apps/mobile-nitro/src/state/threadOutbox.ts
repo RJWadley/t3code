@@ -1,4 +1,5 @@
 import { setBackgroundUse } from "@t3tools/client-runtime/connection";
+import { upgradeLegacyCaptainStartFlag } from "@t3tools/contracts/legacyCaptain";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { visibleThreadRefs } from "@t3tools/client-runtime/state/threads";
@@ -545,7 +546,9 @@ export function startThreadOutbox(): Promise<boolean> {
     async (raw) => {
       const saved = raw === undefined ? Option.none() : decodeFile(raw);
       // One unreadable chat drops only itself.
-      const chats = Option.isSome(saved) ? saved.value.chats.filter(isQueuedNewChat) : [];
+      const chats = Option.isSome(saved)
+        ? saved.value.chats.map(upgradeLegacyCaptainStartFlag).filter(isQueuedNewChat)
+        : [];
       if (chats.length > 0) {
         const pairings = await readPairings();
         if (pairings === null) {

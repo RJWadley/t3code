@@ -575,6 +575,16 @@ describe("thread outbox", () => {
       creationMessage,
     );
     expect(isQueuedThreadCreationSendable(creationMessage)).toBe(true);
+    // A message queued while leads were captains still starts its thread as a lead.
+    const stored = encodeQueuedThreadMessage({
+      ...creationMessage,
+      creation: { ...creationMessage.creation, lead: true },
+    }) as { creation: Record<string, unknown> };
+    const { lead: _lead, ...withoutLead } = stored.creation;
+    expect(
+      decodeQueuedThreadMessage({ ...stored, creation: { ...withoutLead, captain: true } }).creation
+        ?.lead,
+    ).toBe(true);
     expect(
       isQueuedThreadCreationSendable({
         ...creationMessage,

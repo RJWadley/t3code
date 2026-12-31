@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { upgradeLegacyCaptainStartFlagIn } from "@t3tools/contracts/legacyCaptain";
 import {
   ForwardCompatibleArray,
   EnvironmentId,
@@ -104,7 +105,9 @@ const draftsDocument = <Draft extends Schema.Top>(draft: Draft) =>
     }),
   );
 const decodeDocument = Schema.decodeUnknownOption(draftsDocument(Schema.Unknown));
-const decodeDraft = Schema.decodeUnknownOption(SavedDraft);
+const decodeSavedDraft = Schema.decodeUnknownOption(SavedDraft);
+const decodeDraft = (raw: unknown) =>
+  decodeSavedDraft(upgradeLegacyCaptainStartFlagIn(raw, "newChat"));
 const encodeDocument = Schema.encodeUnknownSync(draftsDocument(SavedDraft));
 const decodeUnreadableFiles = Schema.decodeUnknownOption(
   Schema.Struct({

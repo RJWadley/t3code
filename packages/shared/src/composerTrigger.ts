@@ -257,10 +257,10 @@ export function isClearComposerCommand(text: string): boolean {
 
 /**
  * `/lead [prompt]` as the whole message: the thread becomes a lead, or starts as one, and
- * the prompt is sent to it.
+ * the prompt is sent to it. `/captain` still works, as it did when the feature had that name.
  */
 export function parseLeadCommand(text: string): { prompt: string } | null {
-  const match = /^\/lead(?=\s|$)([\s\S]*)$/i.exec(text.trim());
+  const match = /^\/(?:lead|captain)(?=\s|$)([\s\S]*)$/i.exec(text.trim());
   return match ? { prompt: trimMessageText(match[1] ?? "") } : null;
 }
 

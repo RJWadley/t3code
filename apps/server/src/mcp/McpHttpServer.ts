@@ -76,7 +76,7 @@ import {
 } from "../telemetry/ProviderDimensions.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
-import { LEAD_TOOL_REFUSAL, LEAD_TOOLS } from "./leadTools.ts";
+import { LEAD_TOOL_REFUSAL, LEAD_TOOLS, LEGACY_LEAD_CALLS } from "./leadTools.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
@@ -2146,7 +2146,7 @@ const isLead = Effect.map(
 /** A thread that became a lead can still name a tool from its earlier turns. */
 const layerLeadCalls = McpServer.middleware()(
   (effect, { method, target }) =>
-    method !== "tools/call" || LEAD_TOOLS.has(target)
+    method !== "tools/call" || LEAD_TOOLS.has(target) || LEGACY_LEAD_CALLS.has(target)
       ? effect
       : Effect.flatMap(isLead, (lead) =>
           lead ? Effect.fail(new McpSchema.InvalidParams({ message: LEAD_TOOL_REFUSAL })) : effect,

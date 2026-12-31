@@ -10,7 +10,8 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
-import { LEAD_ROLE_ITEM_PREFIX, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import { isLeadRoleItemId } from "@t3tools/shared/legacyCaptain";
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -140,7 +141,7 @@ function isShownByLead({ item }: Row, promotedAtMs: number): boolean {
       return item.status === "completed" && sentMessageFromToolItem(item) !== undefined;
     case "system_notice":
       // A move that was undone before the lead heard of it leaves a cancelled marker.
-      return item.id.startsWith(LEAD_ROLE_ITEM_PREFIX) && item.status !== "cancelled";
+      return isLeadRoleItemId(item.id) && item.status !== "cancelled";
     // A lost session is handed to the same model again, which changes nothing for the user.
     case "handoff":
       return (

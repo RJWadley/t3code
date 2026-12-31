@@ -71,6 +71,36 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
     }),
   );
 
+  it.effect("keeps a lock written while leads were captains", () =>
+    Effect.gen(function* () {
+      const locked = yield* loadFrom(
+        JSON.stringify({
+          schemaVersion: 1,
+          organization: "Example Corp",
+          settings: { captainModeEnabled: { value: false, locked: true } },
+        }),
+      );
+      assert.deepEqual(locked.summary?.lockedSettings, ["leadsEnabled"]);
+      const settings = locked.settings.applyLocks({
+        ...locked.settings.defaults,
+        leadsEnabled: true,
+      });
+      assert.isFalse(settings.leadsEnabled);
+      // A policy that already uses the new name wins over a stale old one.
+      const both = yield* loadFrom(
+        JSON.stringify({
+          schemaVersion: 1,
+          organization: "Example Corp",
+          settings: {
+            captainModeEnabled: { value: true, locked: false },
+            leadsEnabled: { value: false, locked: true },
+          },
+        }),
+      );
+      assert.deepEqual(both.summary?.lockedSettings, ["leadsEnabled"]);
+    }),
+  );
+
   it.effect("keeps new speech providers locked by a policy written before they existed", () =>
     Effect.gen(function* () {
       const policy = yield* loadFrom(

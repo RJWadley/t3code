@@ -365,6 +365,19 @@ function modelReconciliationHarness(
 }
 
 describe("mobile composer drafts", () => {
+  it("keeps a new-task draft saved while leads were captains starting as a lead", () => {
+    const document = {
+      schemaVersion: 1,
+      drafts: { thread: { text: "ship it", attachments: [], captain: true } },
+    };
+    expect(decodePersistedComposerState(document).drafts.thread?.lead).toBe(true);
+    const current = {
+      schemaVersion: 1,
+      drafts: { thread: { text: "ship it", attachments: [], lead: true } },
+    };
+    expect(decodePersistedComposerState(current).drafts.thread?.lead).toBe(true);
+  });
+
   it("restores file chips from visible legacy drafts", async () => {
     const file = {
       type: "file" as const,
