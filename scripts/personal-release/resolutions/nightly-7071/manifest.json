@@ -1,0 +1,88 @@
+{
+  "description": "nightly 7071 (d2e6487045597eac7601be7837503b8e280b368d) on the stack that matches main 267b731d538 (the 7058 integration): upstream's subagent-family rework (excludedSubagentIdsAtom, usage-limits command, queued-edit guard, thread-visit watermarks) meets the fork's Lead feature; both sides kept. adaptations: LeadThreadsPanel.tsx (fork-only) follows upstream replacing childShellsComplete with excludedChildIds.",
+  "fork_main": "1c8f7e78051",
+  "upstream_target": "d2e6487045597eac7601be7837503b8e280b368d",
+  "merge_base": "9bdbccaac5675f2a318cf3b4e77591fcc32b36b1",
+  "conflicts": [
+    {
+      "path": "apps/mobile/src/features/threads/ThreadAgentsSheet.tsx",
+      "ours": "6f784fd469f5f661b07663cd559928d1670e1a2c",
+      "base": "aacc0eb47a038cfd1a098fc0f79665fc1a9ab7bb",
+      "theirs": "a3e4ee12daaa20c905a17962a1d643095bccf900",
+      "resolved": "a7c57bea6f81b35fa49133ab037e64654afbe6c6"
+    },
+    {
+      "path": "apps/mobile/src/features/threads/ThreadComposer.tsx",
+      "ours": "95602135d9d79bff085905ca52e19cf30a62eb94",
+      "base": "70288060b35492b1c4c57531f4750c18f912faea",
+      "theirs": "536860882050bc8813e0fce48f3e7bd5f8254542",
+      "resolved": "888e89ad6dd3f31d6630bcca0eea79e338301227"
+    },
+    {
+      "path": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
+      "ours": "27182a8204994b4c55908788e1b5697ea4698be9",
+      "base": "a1bea7f7846f72249ef8d0ea27cd0a7cdfdefef8",
+      "theirs": "38f3864f23af47f510ef21de726dd3a4101c1765",
+      "resolved": "f2e5c52560832fea89e46b0d6dd1a4b259f63bcc"
+    },
+    {
+      "path": "apps/mobile/src/features/threads/ThreadQueueControl.tsx",
+      "ours": "73e2070003d8c0945702c02ad22618246492a96b",
+      "base": "02805568a2fdccf6522b0929f35f0fa8c45527d6",
+      "theirs": "b853d6545fa9ea26541db0a3be3823077df3c52d",
+      "resolved": "3c828766d6211baea568525d0d443a8e28ec2b8a"
+    },
+    {
+      "path": "apps/mobile-nitro/src/features/thread/ComposerCommandMenu.tsx",
+      "ours": "dd0b52d6bd956224eca27b905ee384d217b98f07",
+      "base": "b0e2d9910d57b90bf9652fef0469014dd85c5b85",
+      "theirs": "1c9fb75374378712e8a4783b8f5c980e7e60e6b2",
+      "resolved": "21c6d0634cf9ee808b34e8c3d74cbb9e830c3535"
+    },
+    {
+      "path": "apps/mobile-nitro/src/features/thread/QueueSheet.tsx",
+      "ours": "1d8573236e34e3926622b17f9bb55a22edf0553b",
+      "base": "602a71f09dbafebd22c713b6bda9236ecfe311f7",
+      "theirs": "776bf8794b90a56458d82f0aa965b4d565f01c39",
+      "resolved": "3b40724320f305029be631e9af9ea64bbfd5a8d1"
+    },
+    {
+      "path": "apps/mobile-nitro/src/features/thread/ThreadAgentsScreen.tsx",
+      "ours": "7aef0315fdfb96a43d1905041fb8189662a47669",
+      "base": "534522efb3c3302580ac37f0d3b904172d697696",
+      "theirs": "d33371eaf810b272447451536efd1dc94473bc80",
+      "resolved": "18021d830533530248a696953d09247d12fc18a0"
+    },
+    {
+      "path": "apps/mobile-nitro/src/features/thread/ThreadScreen.tsx",
+      "ours": "6bedc5349fcf315154ba4f000d594138a0b36c6e",
+      "base": "34b590cf022b968e3a509ecb88de3e8456d29e1b",
+      "theirs": "8350439f50bbef51390fbe475b2f13e8ec723ff7",
+      "resolved": "fa2a86d48dff7370b1a88c2b2354159280ffc33e"
+    },
+    {
+      "path": "apps/web/src/hooks/useThreadActionMenu.ts",
+      "ours": "43aabdd2020b2758f57d373ec9f46f04e76d0d7a",
+      "base": "0a7411e01e1fd016bf9b839154dc7421fcee581c",
+      "theirs": "f5e89659ae7ae01ea6703f764a1c6f4233dc8071",
+      "resolved": "8edf64f384a0cd5dd5db267d7d20b45fa51956a9"
+    },
+    {
+      "path": "packages/client-runtime/src/state/threadShell.ts",
+      "ours": "d0f742f18efadec953f0a63a181d8303266f2bc5",
+      "base": "99beb60c56cb940145f8e6ce916a21bbf79f42b7",
+      "theirs": "dc6485cc7671ced29aed02431029e6b7acf36f71",
+      "resolved": "ee2e4fd41511f34504ef72b6378f7859047a5eb1"
+    }
+  ],
+  "adaptations": [
+    {
+      "path": "apps/web/src/components/chat/LeadThreadsPanel.tsx",
+      "ours": "",
+      "base": "",
+      "theirs": "",
+      "merged": "c16b6bec33f9f90a5e0ef43869446f2803976d7d",
+      "resolved": "32bca539044aba4ccd2efbab1d2c9e1278868de7"
+    }
+  ]
+}
