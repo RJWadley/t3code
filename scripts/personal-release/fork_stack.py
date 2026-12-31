@@ -103,6 +103,34 @@ def touched(work: Path, commit: str) -> set[str]:
     return set(git("diff-tree", "--no-commit-id", "--name-only", "-r", "--root", commit, cwd=work).stdout.split())
 
 
+def blob(work: Path, spec: str) -> bytes | None:
+    proc = subprocess.run(["git", "cat-file", "blob", spec], cwd=work, capture_output=True)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def unlayer(work: Path, path: str, reference: str, ahead: list[str]) -> bytes | None:
+    """`reference:path` with the changes of the commits in `ahead` taken back out (latest first), or None if
+    any of them does not come out cleanly. Each is undone as a three-way merge: the file after the commit is
+    the base, the file before it is 'theirs', the evolving content is 'ours'."""
+    content = blob(work, f"{reference}:{path}")
+    if content is None:
+        return None
+    for commit in reversed(ahead):
+        after, before = blob(work, f"{commit}:{path}"), blob(work, f"{commit}^:{path}")
+        if after is None or before is None:
+            return None
+        with tempfile.TemporaryDirectory() as tmp:
+            ours, base, theirs = (Path(tmp) / name for name in ("ours", "base", "theirs"))
+            ours.write_bytes(content)
+            base.write_bytes(after)
+            theirs.write_bytes(before)
+            proc = subprocess.run(["git", "merge-file", "-p", str(ours), str(base), str(theirs)], capture_output=True)
+            if proc.returncode != 0:
+                return None
+            content = proc.stdout
+    return content
+
+
 def replay(work: Path, commits: list[str], onto: str, reference: str | None, reconcile: bool = False) -> Replay:
     """Cherry-pick `commits` onto `onto` in order. Conflicted paths come from `reference` (a tree-ish)
     or the replay stops with EX_CONFLICT and the clone is reset."""
@@ -126,18 +154,27 @@ def replay(work: Path, commits: list[str], onto: str, reference: str | None, rec
             error = StackError(EX_CONFLICT, f"{commit[:12]} ({subject}) conflicts on {len(files)} files: {', '.join(files[:10])}")
             error.files = files
             raise error
-        later = set().union(*(touched(work, c) for c in commits[index + 1:])) if commits[index + 1:] else set()
+        later = [(c, touched(work, c)) for c in commits[index + 1:]]
+        bleed = []
         for path in files:
-            if git("cat-file", "-e", f"{reference}:{path}", cwd=work, check=False).returncode == 0:
-                git("checkout", reference, "--", path, cwd=work)
-            else:
+            if git("cat-file", "-e", f"{reference}:{path}", cwd=work, check=False).returncode != 0:
                 git("rm", "--quiet", "-f", "--", path, cwd=work)
+                continue
+            git("checkout", reference, "--", path, cwd=work)
+            ahead = [c for c, names in later if path in names]
+            if ahead:
+                # The reference holds the final file. Take back what the commits still to come add, so this
+                # commit carries only its own change and those commits carry theirs.
+                content = unlayer(work, path, reference, ahead)
+                if content is None:
+                    bleed.append(path)
+                else:
+                    (work / path).write_bytes(content)
         git("add", "-A", cwd=work)
-        bleed = sorted(set(files) & later)
         done = git("cherry-pick", "--continue", cwd=work, check=False, env=env)
         if done.returncode != 0:
             git("cherry-pick", "--skip", cwd=work, check=False)
-        out.outcomes.append((commit, "resolved", files + ([f"(later commits also touch: {', '.join(bleed)})"] if bleed else [])))
+        out.outcomes.append((commit, "resolved", files + ([f"(could not separate later commits' changes in: {', '.join(bleed)})"] if bleed else [])))
     out.head = git("rev-parse", "HEAD", cwd=work).stdout.strip()
     if reference is not None:
         out.residual = git("diff", "--name-only", out.head, reference, cwd=work).stdout.split()

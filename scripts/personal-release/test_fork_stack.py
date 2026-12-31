@@ -104,6 +104,18 @@ class StackTests(unittest.TestCase):
         self.assertEqual(sorted(l.split()[2] for l in git(self.repo, "for-each-ref", "refs/stack").splitlines()),
                          [stack.STACK_REF, stack.SYNCED_REF])
 
+    def test_a_resolved_commit_carries_only_its_own_change_not_later_commits(self):
+        # F3 changes the same file as F1 later on. F1 conflicts with upstream and was resolved in the merge;
+        # the resolved file in the final tree also holds F3's change, which must stay in F3.
+        git(self.repo, "checkout", "-q", "main")
+        commit(self.repo, {"app.txt": "a\nmine+theirs\nc\nlater\n"}, "feat(app): later change to the same file", "Eve", "2026-01-08T00:00:00+00:00")
+        main = git(self.repo, "rev-parse", "HEAD")
+        run(self.repo, "build", "--base", self.u1, "--tip", main)
+        first, last = git(self.repo, "rev-list", "--reverse", f"{self.u1}..{stack.STACK_REF}").split()[0::2]
+        self.assertEqual(git(self.repo, "show", f"{first}:app.txt"), "a\nmine+theirs\nc")
+        self.assertEqual(git(self.repo, "show", f"{last}:app.txt"), "a\nmine+theirs\nc\nlater")
+        self.assertEqual(git(self.repo, "rev-parse", f"{stack.STACK_REF}^{{tree}}"), git(self.repo, "rev-parse", f"{main}^{{tree}}"))
+
     def test_a_change_the_base_already_has_is_dropped_not_duplicated(self):
         git(self.repo, "checkout", "-q", "upstream")
         commit(self.repo, {"personal.txt": "p\n"}, "upstream adopts the same file", "Up", "2026-01-06T00:00:00+00:00")
