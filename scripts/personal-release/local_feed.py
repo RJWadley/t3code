@@ -7,6 +7,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from release_notes import record as record_publication
 from sign_release import digest, require, sign_apk, sign_manifest
 
 
@@ -54,6 +55,10 @@ def publish(home, version, mac=False):
                 ]
                 for item in ["source.txt", "rebase.patch"]:
                     shutil.copyfile(stage / item, payload / item)
+                if (stage / "release.json").exists():
+                    # The notes are signed with everything else, so what the feed says about a release cannot be swapped.
+                    require((stage / "release-notes.md").stat().st_size > 0, "Empty release notes")
+                    shutil.copyfile(stage / "release-notes.md", payload / "release-notes.md")
                 require(
                     (payload / "source.txt")
                     .read_text()
@@ -96,6 +101,9 @@ def publish(home, version, mac=False):
             tmp = Path(work) / item.name
             os.link(item, tmp)
             tmp.replace(dest)
+    if not mac and (stage / "release.json").exists():
+        # Only now is this "the previous successful publication" for the next release's notes.
+        record_publication(stage, home / "releases.json")
     print("Published", version, "in", feed)
 
 
