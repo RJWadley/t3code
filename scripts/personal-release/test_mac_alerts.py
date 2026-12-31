@@ -16,6 +16,7 @@ cat "$FAKE/mac-view"
 """
 T3 = """#!/bin/bash
 [[ -e "$FAKE/t3-down" ]] && { echo "server not running" >&2; exit 1; }
+[[ "$2" == show ]] && { printf '{"thread":{"pendingRequestCount":%s}}\\n' "$(cat "$FAKE/pending" 2>/dev/null || echo 0)"; exit 0; }
 msg="$4"; printf '%s\\t%s\\n' "$3" "${msg//$'\\n'/ // }" >> "$FAKE/sent.log"
 """
 TRAP = """#!/bin/bash
@@ -139,6 +140,35 @@ class AlertTests(unittest.TestCase):
         self.run_check()
         self.run_check()
         self.assertEqual(len(self.sent()), 1)
+
+    def test_an_open_question_on_the_thread_holds_the_alert_instead_of_answering_it(self):
+        self.feed_has("0.2.10")
+        self.view(failed=[("0.2.10", 1000)])
+        (self.fake / "pending").write_text("1")
+        for _ in range(3):
+            self.assertEqual(self.run_check().returncode, 0)
+        self.assertEqual(self.sent(), [], "a message now would have been taken as the answer")
+        self.assertFalse((self.t3 / "mac-alerts.json").exists(), "a held alert is not recorded as sent")
+        (self.fake / "pending").write_text("0")
+        self.run_check()
+        self.run_check()
+        self.assertEqual(len(self.sent()), 1, "announced once, as soon as the thread is free")
+
+    def test_the_recovery_note_is_held_too_and_still_closes_the_incident_once(self):
+        self.feed_has("0.2.10")
+        self.view(failed=[("0.2.10", 1000)])
+        self.run_check()
+        self.view(built=["0.2.10"])
+        (self.fake / "pending").write_text("2")
+        self.run_check()
+        self.assertEqual(len(self.sent()), 1)
+        self.assertIn("failed:0.2.10", json.loads((self.t3 / "mac-alerts.json").read_text())["open"])
+        (self.fake / "pending").write_text("0")
+        self.run_check()
+        self.run_check()
+        self.assertEqual(len(self.sent()), 2)
+        self.assertIn("recovered", self.sent()[1][1])
+        self.assertEqual(json.loads((self.t3 / "mac-alerts.json").read_text())["open"], {})
 
     def test_a_failure_a_person_acknowledged_in_skip_versions_is_silent(self):
         self.feed_has("0.2.10")

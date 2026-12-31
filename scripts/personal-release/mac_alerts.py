@@ -103,8 +103,25 @@ def incidents(view: dict | None, pending: dict[str, float], now: float, stall_ho
     return found
 
 
+def thread_is_free(thread: str) -> bool:
+    """A message to a thread with an open question or approval is taken as its answer, so only a readable, free thread gets one."""
+    try:
+        proc = subprocess.run(["t3", "thread", "show", "--json", "--messages", "0", thread], text=True, capture_output=True, timeout=60)
+        return proc.returncode == 0 and int(json.loads(proc.stdout)["thread"]["pendingRequestCount"]) == 0
+    except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def send(thread: str, message: str) -> bool:
-    proc = subprocess.run(["t3", "thread", "send", thread, message], text=True, capture_output=True)
+    # Not recorded when held: every tick works out what is wrong from the Mac and the feed again, so nothing is lost by waiting.
+    if not thread_is_free(thread):
+        print("mac-alerts: the thread has an open request or cannot be read; holding the alert until the next tick", file=sys.stderr)
+        return False
+    try:
+        proc = subprocess.run(["t3", "thread", "send", thread, message], text=True, capture_output=True, timeout=120)
+    except (subprocess.TimeoutExpired, OSError) as error:
+        print(f"mac-alerts: could not send ({error}); will retry next tick", file=sys.stderr)
+        return False
     if proc.returncode != 0:
         print(f"mac-alerts: could not send ({proc.stderr.strip()[-200:]}); will retry next tick", file=sys.stderr)
     return proc.returncode == 0
