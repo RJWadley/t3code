@@ -266,5 +266,121 @@ class FeedConsumptionTests(unittest.TestCase):
         self.assertTrue(once.startswith("version: 0.2.101\npath: "))
 
 
+class FeedFallbackTests(unittest.TestCase):
+    """Before the ledger has an entry, the last release the signed feed holds is still the release before this one."""
+
+    def setUp(self):
+        self._dir = TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.root = Path(self._dir.name)
+        self.f = Fixture(self.root)
+        git(self.f.repo, "tag", TAGS[0], self.f.up[2])
+        self.feed = self.root / "feed"
+        # What was already published before the ledger existed: built on TAGS[0], carrying only the personal commit.
+        self.publish_source("0.2.101", self.f.fork_main, self.f.up[1])
+        self.publish_source("0.2.102", self.f.fork_main, self.f.up[2])
+        self.s2 = self.f.stack(self.f.up[4], [PERSONAL, PORT, FOLLOWUP])
+        self.ctx2 = self.f.context(TAGS[1], self.s2, plan={"head": "b" * 40, "state": "OPEN", "action": "noop"})
+        self.ledger = self.root / "ledger.json"
+
+    def publish_source(self, version, fork, upstream, text=None):
+        path = self.feed / f"v{version}"
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "source.txt").write_text(text if text is not None else f"Fork {fork}\nUpstream {upstream}\nTree {'c' * 40}\nVersion {version}\n")
+
+    def gen(self, ctx, version, name, **kwargs):
+        return notes.generate(self.f.repo, ctx, version, self.root / name, self.ledger, feed=self.feed, **kwargs)
+
+    def text(self, name):
+        return (self.root / name / "release-notes.md").read_text()
+
+    def test_the_first_cadence_release_compares_with_the_last_signed_release_not_with_nothing(self):
+        entry = self.gen(self.ctx2, "0.2.103", "s3", captain_head="c" * 40)
+        text = self.text("s3")
+        self.assertEqual(entry["previous"], "0.2.102")
+        self.assertIn(f"**0.2.102** (upstream `{TAGS[0]}`), read from the private feed's signed source", text)
+        self.assertNotIn("first release the notes can compare against", text)
+        upstream = text.split("## Fork changes")[0]
+        self.assertIn("2 change(s) from `" + TAGS[0] + "` to `" + TAGS[1] + "`", upstream)
+        self.assertIn("third upstream change", upstream)
+        self.assertIn("fourth upstream change", upstream)
+        self.assertNotIn("first upstream change", upstream, "what 0.2.102 already had is not listed again")
+        self.assertNotIn("second upstream change", upstream)
+        fork = text.split("## Fork changes")[1]
+        self.assertRegex(fork, r"3 personal commit\(s\): 2 new, 0 re-adapted to this upstream, 0 retired, 1 carried unchanged")
+        self.assertIn("fix(captain): follow-up from Theo's branch (Robbie) **[new]**", fork)
+        self.assertIn("(previous release: `" + "c" * 11 + "`)", fork)
+        self.assertTrue(entry["summary"][1].startswith("Upstream: 2 change(s) since " + TAGS[0]))
+        self.assertTrue(any(line.startswith("Fork: 2 new, 0 re-adapted, 0 retired, 1 unchanged") for line in entry["summary"]))
+
+    def test_the_captain_summary_does_not_claim_unchanged_when_the_head_moved_since_that_release(self):
+        entry = self.gen(self.ctx2, "0.2.103", "s3", captain_head="c" * 40)
+        captain = [line for line in entry["summary"] if line.startswith("Captain:")]
+        self.assertEqual(len(captain), 1)
+        self.assertIn(f"head moved from {'c' * 7} to {'b' * 7}", captain[0])
+        self.assertNotIn("unchanged", captain[0])
+
+    def test_the_ledger_wins_once_it_has_an_entry_and_nothing_is_listed_twice(self):
+        self.gen(self.ctx2, "0.2.103", "s3")
+        notes.record(self.root / "s3", self.ledger)
+        # 0.2.103 is published; the next nightly adds one upstream commit and the same personal commits.
+        fifth = commit_on(self.f.repo, self.f.up[4], {"up5.txt": "5\n"}, "fix(server): fifth upstream change (#105)", "Up")
+        git(self.f.repo, "tag", TAGS[1], self.f.up[4])
+        self.f.tag_sha["v0.1.0-nightly.20260104.4"] = fifth
+        stack = self.f.stack(fifth, [PERSONAL, PORT, FOLLOWUP])
+        ctx = self.f.context("v0.1.0-nightly.20260104.4", stack, plan={"head": "b" * 40, "state": "OPEN", "action": "noop"})
+        self.publish_source("0.2.103", self.f.fork_main, self.f.up[4])  # the feed would now offer 0.2.103 as well: the ledger entry is used
+        entry = self.gen(ctx, "0.2.104", "s4")
+        text = self.text("s4")
+        self.assertEqual(entry["previous"], "0.2.103")
+        self.assertNotIn("read from the private feed", text, "the recorded release, not the feed, is the comparison")
+        upstream = text.split("## Fork changes")[0]
+        self.assertIn("1 change(s) from `" + TAGS[1] + "` to", upstream)
+        self.assertIn("fifth upstream change", upstream)
+        for already in ("third upstream change", "fourth upstream change"):
+            self.assertNotIn(already, upstream, "changes in 0.2.103's notes are not repeated")
+        self.assertRegex(text.split("## Fork changes")[1], r"3 personal commit\(s\): 0 new, 0 re-adapted to this upstream, 0 retired, 3 carried unchanged")
+
+    def test_without_a_ledger_entry_the_feed_still_gives_the_right_release_after_a_failed_ledger_write(self):
+        self.publish_source("0.2.103", self.f.fork_main, self.f.up[4])  # published, but never recorded
+        fifth = commit_on(self.f.repo, self.f.up[4], {"up5.txt": "5\n"}, "fix(server): fifth upstream change (#105)", "Up")
+        self.f.tag_sha["v0.1.0-nightly.20260104.4"] = fifth
+        stack = self.f.stack(fifth, [PERSONAL, PORT, FOLLOWUP])
+        ctx = self.f.context("v0.1.0-nightly.20260104.4", stack)
+        entry = self.gen(ctx, "0.2.104", "s4")
+        self.assertEqual(entry["previous"], "0.2.103", "the newest signed release below this one, not an older one")
+
+    def test_a_feed_source_that_is_not_exactly_a_signed_source_is_ignored(self):
+        for index, bad in enumerate(("Fork nothing\n", f"Fork {self.f.fork_main}\nUpstream {self.f.up[2]}\nTree {'c' * 40}\nVersion 0.2.999\n")):
+            self.publish_source("0.2.102", None, None, text=bad)
+            entry = self.gen(self.ctx2, "0.2.103", f"bad{index}")
+            self.assertIsNone(entry["previous"], "an unverifiable source is not a comparison")
+            self.assertIn("first release the notes can compare against", self.text(f"bad{index}"))
+
+    def test_a_previous_commit_this_clone_lacks_degrades_to_a_stated_gap_not_a_guess(self):
+        self.publish_source("0.2.102", "f" * 40, "e" * 40)
+        entry = self.gen(self.ctx2, "0.2.103", "s3")
+        text = self.text("s3")
+        self.assertEqual(entry["previous"], "0.2.102")
+        self.assertIn("is not available here, so the list is left out", text)
+        self.assertIn("the previous release's commits are not available here to compare with", text)
+
+    def test_the_command_finds_the_feed_beside_the_ledger_and_reads_the_captain_head_from_the_config(self):
+        context = self.root / "ctx.json"
+        context.write_text(json.dumps({**self.ctx2, "pr": {"number": 67294, "key": "pingdotgg/t3code#67294", "plan": {"head": "b" * 40, "action": "noop"}, "applied": []}}))
+        config = self.root / "tracked.json"
+        config.write_text(json.dumps({"version": 1, "prs": {"pingdotgg/t3code#67294": {"legacy_ports": [{"through": "d" * 40}]}}}))
+        shutil.move(str(self.feed), str(self.root / "home_feed"))
+        home = self.root / "home"
+        home.mkdir()
+        shutil.move(str(self.root / "home_feed"), str(home / "feed"))
+        code = notes.main(["generate", "--repo", str(self.f.repo), "--context", str(context), "--version", "0.2.103", "--stage", str(self.root / "cli"),
+                           "--ledger", str(home / "releases.json"), "--config", str(config)])
+        self.assertEqual(code, 0)
+        entry = json.loads((self.root / "cli/release.json").read_text())
+        self.assertEqual(entry["previous"], "0.2.102")
+        self.assertIn(f"(previous release: `{'d' * 11}`)", (self.root / "cli/release-notes.md").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

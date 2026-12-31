@@ -81,6 +81,38 @@ def previous_publication(ledger: dict, version: str) -> dict | None:
     return max(earlier, key=lambda r: version_number(r["version"]), default=None)
 
 
+def nightly_tag_at(repo: Path, sha: str) -> str | None:
+    tags = [t for t in git(repo, "tag", "--points-at", sha, check=False).split() if re.fullmatch(r"v\d+\.\d+\.\d+-nightly\.\d{8}\.\d+", t)]
+    return sorted(tags)[-1] if tags else None
+
+
+def feed_publication(feed: Path, repo: Path, version: str, captain_head: str | None = None) -> dict | None:
+    """The newest release the PRIVATE FEED holds below `version`, read from its signed `source.txt`, shaped like a ledger entry.
+
+    The ledger only began with the per-nightly cadence, so before its first entry the last signed release is the real previous
+    publication, not nothing. Its personal commits are what its fork commit carried on top of its upstream commit; a commit that is not
+    in `repo` leaves that part out rather than guessed. The Captain head it shipped (the legacy port's, from tracked-prs.json) is `captain_head`."""
+    import release_source
+
+    held = [(m[1], path) for path in feed.glob("v0.2.*") if (m := re.fullmatch(r"v(0\.2\.[1-9][0-9]*)", path.name)) and version_number(m[1]) < version_number(version)]
+    if not held:
+        return None
+    found, path = max(held, key=lambda item: version_number(item[0]))
+    try:
+        pinned = release_source.parse_source((path / "source.txt").read_text())
+    except (OSError, release_source.PinError):
+        return None
+    if pinned["version"] != found:
+        return None
+    entry = {"version": found, "upstream_tag": nightly_tag_at(repo, pinned["upstream"]) or pinned["upstream"][:12], "upstream_sha": pinned["upstream"],
+             "tree": pinned["tree"], "candidate": None, "fork": pinned["fork"], "fork_commits": None, "captain": None, "previous": None, "from_feed": True}
+    if has_commit(repo, pinned["upstream"]) and has_commit(repo, pinned["fork"]):
+        entry["fork_commits"] = [{"subject": c["subject"], "patch_id": c["patch_id"]} for c in fork_commits(repo, pinned["upstream"], pinned["fork"])]
+    if captain_head:
+        entry["captain"] = {"head": captain_head}
+    return entry
+
+
 def record(stage: Path, ledger_path: Path) -> bool:
     entry = json.loads((stage / "release.json").read_text())
     ledger = load_ledger(ledger_path)
@@ -143,6 +175,8 @@ def captain_section(repo: Path, ctx: dict, prev: dict | None, config_exclusions:
         summary.append(f"Captain: PR #{pr['number']} advanced to {head[:7]} (+{len(applied)} commit{'s' if len(applied) != 1 else ''} this release)")
     elif plan.get("action") == "drop":
         summary.append(f"Captain: PR #{pr['number']} merged upstream; the fork's port was retired")
+    elif before and head and before != head:
+        summary.append(f"Captain: PR #{pr['number']} head moved from {before[:7]} to {head[:7]} since the previous release")
     else:
         summary.append(f"Captain: PR #{pr['number']} unchanged" + (f" at {head[:7]}" if head else ""))
     review = plan.get("review") or []
@@ -165,8 +199,9 @@ def build(repo: Path, ctx: dict, version: str, prev: dict | None, config_exclusi
     delta = compare_fork(current, (prev or {}).get("fork_commits"))
     lines = [f"# T3 Personal {version}", "", f"**Built on upstream nightly [`{tag}`]({release_url})** (`{upstream[:12]}`).", ""]
     if prev:
-        lines.append(f"Compared with the previous publication, **{prev['version']}** (upstream `{prev['upstream_tag']}`): "
-                     f"[upstream compare]({UPSTREAM_URL}/compare/{prev['upstream_tag']}...{tag}).")
+        lines.append(f"Compared with the previous publication, **{prev['version']}** (upstream `{prev['upstream_tag']}`)"
+                     + (", read from the private feed's signed source" if prev.get("from_feed") else "")
+                     + f": [upstream compare]({UPSTREAM_URL}/compare/{prev['upstream_tag']}...{tag}).")
     else:
         lines.append("This is the first release the notes can compare against: nothing earlier is recorded.")
     lines += ["", "## Upstream changes", ""]
@@ -190,7 +225,9 @@ def build(repo: Path, ctx: dict, version: str, prev: dict | None, config_exclusi
     other = [c for c in current if not c["captain"]]
     label = {c["subject"]: "new" for c in delta["added"]}
     label.update({c["subject"]: "re-adapted to this upstream" for c in delta["adapted"]})
-    if delta["first"]:
+    if delta["first"] and prev:
+        lines.append(f"{len(current)} personal commit(s) (the previous release's commits are not available here to compare with).")
+    elif delta["first"]:
         lines.append(f"{len(current)} personal commit(s) (no earlier publication to compare with).")
     else:
         lines.append(f"{len(current)} personal commit(s): {len(delta['added'])} new, {len(delta['adapted'])} re-adapted to this upstream, "
@@ -223,7 +260,8 @@ def build(repo: Path, ctx: dict, version: str, prev: dict | None, config_exclusi
     return "\n".join(lines).rstrip() + "\n", short, entry
 
 
-def generate(repo: Path, ctx: dict, version: str, stage: Path, ledger_path: Path | None, config_exclusions: list[dict] | None = None) -> dict:
+def generate(repo: Path, ctx: dict, version: str, stage: Path, ledger_path: Path | None, config_exclusions: list[dict] | None = None,
+             feed: Path | None = None, captain_head: str | None = None) -> dict:
     stage.mkdir(parents=True, exist_ok=True)
     existing = stage / "release.json"
     if existing.exists():
@@ -232,6 +270,8 @@ def generate(repo: Path, ctx: dict, version: str, stage: Path, ledger_path: Path
             raise NotesError(f"{stage} already holds notes for {old['version']} / candidate {old['candidate'][:12]}; refusing to overwrite them with different ones")
         return old  # a retry: the same notes, unchanged
     prev = previous_publication(load_ledger(ledger_path), version) if ledger_path else None
+    if prev is None and feed is not None:
+        prev = feed_publication(feed, repo, version, captain_head)  # nothing recorded yet: the last signed release is still the one before this
     markdown, bullets, entry = build(repo, ctx, version, prev, config_exclusions)
     entry["summary"] = bullets
     (stage / "release-notes.md").write_text(markdown)
@@ -261,16 +301,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ledger")
     parser.add_argument("--latest")
     parser.add_argument("--config", help="tracked-prs.json, for the exclusions listed under Captain")
+    parser.add_argument("--feed", help="the private feed: its newest signed release below this one is the previous publication until the ledger has one (default: `feed` beside the ledger)")
     args = parser.parse_args(argv)
     try:
         stage = Path(args.stage)
         if args.command == "generate":
             ctx = json.loads(Path(args.context).read_text())
-            exclusions = []
+            exclusions, captain_head = [], None
             if args.config and ctx.get("pr"):
                 data = json.loads(Path(args.config).read_text())
-                exclusions = data.get("prs", {}).get(ctx["pr"].get("key", ""), {}).get("exclude_commits", [])
-            entry = generate(Path(args.repo), ctx, args.version, stage, Path(args.ledger) if args.ledger else None, exclusions)
+                tracked = data.get("prs", {}).get(ctx["pr"].get("key", ""), {})
+                exclusions = tracked.get("exclude_commits", [])
+                legacy = tracked.get("legacy_ports", [])
+                captain_head = legacy[-1].get("through") if legacy else None  # what the releases before the ledger carried
+            feed = Path(args.feed) if args.feed else Path(args.ledger).parent / "feed" if args.ledger else None
+            entry = generate(Path(args.repo), ctx, args.version, stage, Path(args.ledger) if args.ledger else None, exclusions, feed, captain_head)
             print(json.dumps({"version": entry["version"], "previous": entry["previous"], "summary": entry["summary"]}))
         elif args.command == "inject":
             inject(stage, Path(args.latest))
