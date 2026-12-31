@@ -86,3 +86,55 @@ export function assertRestartSteerOutput(
     providerTurns: ["interrupted", "completed"],
   });
 }
+
+/**
+ * The steer arrived while the first answer was being written. It never cuts that answer off: the
+ * answer completes whole, and the steer is delivered once, to the turn that follows it.
+ */
+export function assertHeldSteerOutput(
+  result: OrchestratorV2ScenarioResult,
+  transcript: ProviderReplayTranscript,
+) {
+  assertBaseProjection({ result, transcript, runCount: 1, runStatuses: ["completed"] });
+
+  const projection = projectionFor(result, transcript.scenario);
+  assertSemanticProjectionIntegrity(projection);
+  assertVisibleTurnItemsMirrorLocalTurnItems(projection);
+  assertRuntimeRequestCounts(projection, { total: 0 });
+  assertUserMessagesInclude(projection, [
+    MESSAGE_STEERING_INITIAL_PROMPT,
+    MESSAGE_STEERING_STEER_PROMPT,
+  ]);
+  assertUserMessageInputIntents(projection, ["turn_start", "steer"]);
+  // Both answers are whole: the first ran to its end, and the steer's reply followed it.
+  assert.deepEqual(
+    projection.turnItems.flatMap((item) =>
+      item.type === "assistant_message" ? [[item.text, item.status] as const] : [],
+    ),
+    [
+      ["steering fixture initial response", "completed"],
+      ["steering fixture observed", "completed"],
+    ],
+  );
+  assert.deepEqual(
+    projection.attempts.map((attempt) => [attempt.reason, attempt.status] as const),
+    [
+      ["initial", "superseded"],
+      ["steering_restart", "completed"],
+    ],
+  );
+  // The first provider turn finished on its own; nothing was interrupted or stopped.
+  assert.deepEqual(
+    projection.providerTurns.map((turn) => turn.status),
+    ["completed", "completed"],
+  );
+  assert.isFalse(
+    projection.turnItems.some(
+      (item) =>
+        item.type === "run_interrupt_request" ||
+        item.type === "run_interrupt_result" ||
+        item.status === "interrupted",
+    ),
+    "a steer must not cut off the answer being written",
+  );
+}

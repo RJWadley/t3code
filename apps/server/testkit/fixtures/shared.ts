@@ -649,6 +649,9 @@ export function materializeFixtureInput(input: {
           break;
         case "release_replay_gate":
           steps.push({ type: "release_replay_gate", label: step.label });
+          if (stepIndex === input.fixtureInput.steps.length - 1) {
+            steps.push({ type: "await_thread_idle", threadId: ids.threadId });
+          }
           break;
         case "answer_next_user_input_request":
           pushDispatch(
@@ -740,7 +743,9 @@ export function materializeFixtureInput(input: {
             const nextStepType = input.fixtureInput.steps[stepIndex + 1]?.type;
             if (
               nextStepType !== "approve_next_runtime_request" &&
-              nextStepType !== "answer_next_user_input_request"
+              nextStepType !== "answer_next_user_input_request" &&
+              // The provider holds its next frame until the release, so the thread cannot idle first.
+              nextStepType !== "release_replay_gate"
             ) {
               if (activeRunDispatchKeys.delete(`run:${step.targetRunIndex}`)) {
                 steps.push({ type: "await", key: `run:${step.targetRunIndex}` });

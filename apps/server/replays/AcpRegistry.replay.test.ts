@@ -20,7 +20,10 @@ import * as EffectWorker from "../src/orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../src/orchestration-v2/Orchestrator.ts";
 import { provideDeterministicTestRuntime } from "../testkit/DeterministicRuntime.ts";
 import { materializeFixtureInput, SIMPLE_PROMPT } from "../testkit/fixtures/shared.ts";
+import { messageSteeringDuringAnswerInput } from "../testkit/fixtures/message_steering/input.ts";
+import { assertHeldSteerOutput } from "../testkit/fixtures/message_steering/shared_output.ts";
 import {
+  findReplayFixture,
   itRunsReplayFixtures,
   readReplayFixtureTranscript,
   runReplayFixture,
@@ -305,6 +308,30 @@ describe("ACP registry replay fixtures", () => {
       ),
     ),
   );
+
+  const registrySteeringProvider = findReplayFixture("message_steering")?.providers.find(
+    (provider) => provider.driver === "acpRegistry",
+  );
+  if (registrySteeringProvider !== undefined) {
+    // The recorded steer once cut the first answer off mid-sentence. The steer here lands as the
+    // answer starts to stream, so the restart waits for it: the provider sees no cancel, the answer
+    // is whole, the run goes idle and the steer is delivered once.
+    it.effect("waits out the answer streaming when a steer lands, and delivers it once", () =>
+      runReplayFixture({
+        fixtureName: "message_steering",
+        buildInput: messageSteeringDuringAnswerInput,
+        driver: {
+          ...registrySteeringProvider,
+          transcriptFile: new URL(
+            "../testkit/fixtures/message_steering/registry_held_transcript.ndjson",
+            import.meta.url,
+          ),
+          assertOutput: assertHeldSteerOutput,
+        },
+        harness: AcpRegistryOrchestratorReplayHarness,
+      }).pipe(Effect.provide(NodeCrypto.layerSecureRandom)),
+    );
+  }
 
   itRunsReplayFixtures("acpRegistry", (input) =>
     runReplayFixture({ ...input, harness: AcpRegistryOrchestratorReplayHarness }).pipe(
