@@ -265,6 +265,17 @@ class StackTests(unittest.TestCase):
         join, _ = run(self.repo, "join", "--main", "main", "--target", u2)
         self.assertEqual(git(self.repo, "rev-list", "--parents", "-1", join).split()[1:], [self.main, u2])
 
+    def test_a_commit_upstream_adopted_in_its_own_form_can_be_dropped(self):
+        self.build()
+        u2 = self.upstream_commit({"personal.txt": "upstream's own version\n"}, "upstream adopts the feature, differently")
+        stack_f2 = [c for c in git(self.repo, "rev-list", "--reverse", f"{self.u1}..{stack.STACK_REF}").split()
+                    if git(self.repo, "log", "-1", "--format=%s", c) == "feat(personal): file"][0]
+        run(self.repo, "advance", "--onto", u2, "--main", "main", expect=stack.EX_CONFLICT)
+        run(self.repo, "advance", "--onto", u2, "--main", "main", "--port", f"{stack_f2}=drop")
+        tip = self.stack_tip()
+        self.assertEqual(git(self.repo, "show", f"{tip}:personal.txt"), "upstream's own version")
+        self.assertNotIn("feat(personal): file", git(self.repo, "log", "--format=%s", f"{u2}..{tip}").splitlines())
+
     def test_a_port_that_changes_unrelated_files_is_refused(self):
         self.build()
         u2 = self.upstream_commit({"app.txt": "a\nrewritten\nc\n", "other.txt": "x\nY\nz\n"}, "upstream: both")

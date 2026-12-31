@@ -22,6 +22,7 @@ no ref. The stack's own commits are never parents, so their ids never become pub
 fails closed if anything but the join itself would be new). The next `advance --main` replays commits that
 landed on main after the last sync at the top of the stack, so nothing a person pushed is lost.
 
+A commit upstream has since adopted in its own form is retired with `--port OLD=drop`.
 A conflicting commit can be replaced by its port, a regular feature commit written against the new upstream
 (`--port OLD=NEW`). The stack keeps the exact upstream base and simply carries the port from then on.
 With a port there is no merge to equal, so the result is verified against the merge of main and the target:
@@ -222,6 +223,7 @@ def report(result: Replay, base: str) -> None:
 BOT = {"GIT_AUTHOR_NAME": "fork-stack", "GIT_AUTHOR_EMAIL": "fork-stack@localhost",
        "GIT_COMMITTER_NAME": "fork-stack", "GIT_COMMITTER_EMAIL": "fork-stack@localhost"}
 MAX_ABSORB = 50
+DROP = "drop"
 
 
 @dataclass
@@ -258,14 +260,17 @@ def apply_ports(work: Path, commits: list[str], ports: dict[str, str]) -> list[s
 
     The port replaces the old commit for good (the new stack carries only the port); the upstream base does
     not move to wherever the port was written."""
-    swapped = list(commits)
+    swapped: list[str | None] = list(commits)
     for old, new in ports.items():
         if old not in swapped:
             raise StackError(EX_USAGE, f"--port: {old[:12]} is not a commit of the stack")
+        if new == DROP:  # upstream now carries this feature in its own form
+            swapped[swapped.index(old)] = None
+            continue
         if len(git("rev-list", "--parents", "-1", new, cwd=work).stdout.split()) != 2:
             raise StackError(EX_USAGE, f"--port: {new[:12]} must be a single, non-merge commit")
         swapped[swapped.index(old)] = new
-    return swapped
+    return [c for c in swapped if c]
 
 
 def plan_advance(work: Path, *, stack: str, synced: str | None, onto: str, main: str | None,
@@ -338,7 +343,7 @@ def parse_ports(repo: Path, specs: list[str]) -> dict[str, str]:
         old, _, new = spec.partition("=")
         if not new:
             raise StackError(EX_USAGE, f"--port wants OLD=NEW, got {spec!r}")
-        ports[rev(repo, old)] = rev(repo, new)
+        ports[rev(repo, old)] = DROP if new == DROP else rev(repo, new)
     return ports
 
 
