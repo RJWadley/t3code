@@ -55,6 +55,9 @@ from pathlib import Path
 
 import fork_stack
 
+if __name__ == "__main__":  # a late `import fork_sync` (from fork_pr) must see this module, not load a second copy
+    sys.modules.setdefault("fork_sync", sys.modules["__main__"])
+
 EX_OK, EX_ERROR, EX_USAGE, EX_EMPTY, EX_MOVED, EX_BLOCKED, EX_BUSY = 0, 1, 2, 3, 4, 5, 75
 
 CHANNELS: dict[str, re.Pattern[str]] = {
@@ -260,6 +263,7 @@ class Integration:
     rebase_commit: str | None
     rebase_detail: str
     stack_head: str | None = None
+    pr_plan: dict | None = None
 
 
 def clone_work(repo: Path, fork_url: str, upstream_url: str, work: Path) -> None:
@@ -307,10 +311,12 @@ def integrate_stack(ctx: "Context", work: Path, fork_head: str, tag: str, tag_sh
     if not stack:
         raise SyncError(EX_ERROR, f"--stack needs the local patch stack ({fork_stack.STACK_REF}); run fork_stack.py build first")
     synced = git("rev-parse", "-q", "--verify", fork_stack.SYNCED_REF, cwd=work, check=False).stdout.strip() or None
+    ports = fork_stack.parse_ports(ctx.repo, args.port)
+    pr_plan = track_pr(ctx, work, args, tag_sha, ports) if args.track_pr else None
     try:
         plan = fork_stack.plan_advance(
             work, stack=stack, synced=synced, onto=tag_sha, main=fork_head, reference=args.reference,
-            ports=fork_stack.parse_ports(ctx.repo, args.port))
+            ports=ports)
         commit = fork_stack.make_join(work, main=fork_head, target=tag_sha, stack=plan.result.head,
                                       message=f"merge: integrate upstream {tag}")
     except fork_stack.StackError as error:
@@ -322,7 +328,33 @@ def integrate_stack(ctx: "Context", work: Path, fork_head: str, tag: str, tag_sh
     if commit is None:
         return Integration("stack_error", None, [], "stack:refused", None, "the join would add nothing to main")
     detail = f"{len(plan.result.outcomes)} stack commits, verified {plan.mode}" + (f", absorbed {len(plan.absorbed)} from main" if plan.absorbed else "")
-    return Integration("merged", commit, [], f"stack:{plan.mode}", None, detail, stack_head=plan.result.head)
+    return Integration("merged", commit, [], f"stack:{plan.mode}", None, detail, stack_head=plan.result.head,
+                       pr_plan=pr_plan.as_json() if pr_plan else None)
+
+
+def track_pr(ctx: "Context", work: Path, args, tag_sha: str, ports: dict):
+    """Consult the tracked upstream PR for this sync. Advisory: it can add a verified `drop` to `ports`, and a
+    review is reported once, but it never blocks the upstream sync and never makes a port."""
+    import fork_pr  # late: fork_pr imports this module
+
+    number = args.track_pr
+    options = argparse.Namespace(slug=None, pr_info=args.pr_info, seed_from=args.pr_seed_from,
+                                 ported_head=args.pr_ported_head, scope=args.pr_scope)
+    try:
+        plan = fork_pr.plan_in_work(work, ctx.repo, ctx.upstream, ctx.paths, options, tag_sha, number)
+    except (SyncError, fork_stack.StackError) as error:
+        log(f"PR #{number}: tracking unavailable this run ({error}); syncing without it")
+        return None
+    log(f"PR #{number}: {plan.action}: {plan.reason}")
+    ledger = fork_pr.load_ledger(ctx.paths, number)
+    fork_pr.report_once(ctx.paths, plan, options.slug or fork_pr.slug_of(ctx.upstream), ledger, args.dry_run)
+    if not args.dry_run:
+        ledger.update(last_checked_at=time.time(), last_head=plan.head, last_action=plan.action)
+        fork_pr.save_ledger(ctx.paths, number, ledger)
+    if plan.action == "drop":
+        for old in plan.drop:
+            ports[old] = fork_stack.DROP
+    return plan
 
 
 def rehearse_rebase(work: Path, fork_head: str, tag_sha: str, merge_tree: str) -> tuple[str, str | None, str]:
@@ -521,7 +553,7 @@ def cmd_run(ctx: Context, args) -> int:
             candidate_ref = f"refs/heads/sync/{ctx.channel}/{tag}"
             rebased_ref = f"refs/heads/sync-rebased/{ctx.channel}/{tag}"
             if args.dry_run:
-                print(json.dumps({"tag": tag, "candidate": result.commit, "rebase": result.rebase}, indent=2))
+                print(json.dumps({"tag": tag, "candidate": result.commit, "rebase": result.rebase, "pr_tracking": result.pr_plan}, indent=2))
                 return EX_OK
             if args.push:
                 push_new_ref(work, result.commit, candidate_ref)
@@ -623,6 +655,11 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--no-gate", action="store_true")
     parser.add_argument("--stack", action="store_true", help="integrate through the local patch stack (fork_stack.py) instead of a plain merge")
     parser.add_argument("--port", action="append", help="--stack: OLD=NEW, replace a conflicting stack commit with its port")
+    parser.add_argument("--track-pr", type=int, help="--stack: also follow this upstream PR (see fork_pr.py): retires a verified-merged port, reports reviews once")
+    parser.add_argument("--pr-info", help="JSON file standing in for GitHub PR state (offline/tests)")
+    parser.add_argument("--pr-seed-from", help="legacy port without trailers: the stack commit")
+    parser.add_argument("--pr-ported-head", help="the PR commit the legacy port was cut from")
+    parser.add_argument("--pr-scope", action="append", help="extra path glob an updated port may touch")
     parser.add_argument("--reference", help="--stack: a tree-ish a person resolved; the stack must land on exactly that tree")
     parser.add_argument("--tag", help="promote: the upstream tag whose candidate to fast-forward main to")
     return parser.parse_args(argv)

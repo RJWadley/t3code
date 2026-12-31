@@ -1,0 +1,15 @@
+[Unit]
+Description=T3 personal fork: poll upstream PR #%i
+
+[Timer]
+# Tick cadence; the full plan runs only when the PR head moved or T3_FORK_SYNC_PR_INTERVAL elapsed.
+# Change it with a drop-in: systemctl --user edit t3-personal-fork-pr@<number>.timer
+#   [Timer]
+#   OnCalendar=
+#   OnCalendar=*:0/10
+OnCalendar=*:0/15
+RandomizedDelaySec=90
+Persistent=true
+
+[Install]
+WantedBy=timers.target

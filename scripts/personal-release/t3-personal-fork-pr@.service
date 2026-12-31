@@ -1,0 +1,15 @@
+[Unit]
+Description=T3 personal fork: follow upstream PR #%i
+
+[Service]
+Type=oneshot
+# Template unit, NOT installed by install-timers.sh. The instance is the upstream PR number. It only plans
+# (which PR commits a port should take, or that the PR merged); it never ports, publishes or builds, and it
+# reports a needed review once. Enable on purpose: systemctl --user enable --now t3-personal-fork-pr@<number>.timer
+ExecStart=/usr/bin/python3 -B %h/Projects/t3code-personal/scripts/personal-release/fork_pr.py track --pr %i
+TimeoutStartSec=30min
+Nice=10
+Environment=GIT_TERMINAL_PROMPT=0
+# Cadence of full checks while the PR head is unchanged (seconds). The cheap head check runs on every tick.
+# Override without editing this file: systemctl --user edit t3-personal-fork-pr@<number>.service
+Environment=T3_FORK_SYNC_PR_INTERVAL=3600
