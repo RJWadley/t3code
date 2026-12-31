@@ -262,6 +262,7 @@ def stacked_reference(work: Path, stack: str, synced: str, main: str, onto: str)
     since the last sync. Using the stack (not main) as the starting point matters once the stack is ahead of main
     with commits that only exist in an unpromoted candidate; for a stack equal to main it is the same tree."""
     tree, conflicted, clean = merge_reference(work, stack, onto)
+    synced = equivalent_synced(work, stack, synced, main) if main != synced else synced
     if main == synced:
         return tree, conflicted, clean
     ours = git("commit-tree", tree, "-p", stack, "-m", "reference", cwd=work, env=BOT).stdout.strip()
@@ -290,6 +291,22 @@ def apply_ports(work: Path, commits: list[str], ports: dict[str, str]) -> list[s
     return [c for c in swapped if c]
 
 
+def equivalent_synced(work: Path, stack: str, synced: str, main: str) -> str:
+    """The newest commit of `synced..main` whose tree IS the stack's tree, else `synced`.
+
+    `synced` is "the main commit the stack is equivalent to". When a person integrates a verified candidate into main by hand
+    (a merge of the same upstream tag with the same content), main holds that equivalent commit while the local ref still names
+    the older main. Merging main against that stale ref replays the whole upstream tag as if it were new: every file the next
+    nightly touches again conflicts, in files the stack already carries. A commit with exactly the stack's tree is proof of
+    equivalence by definition, so it is the better merge base; anything after it is genuinely new to the stack."""
+    tree = tree_of(work, stack)
+    for line in git("log", "--topo-order", "--format=%H %T", f"{synced}..{main}", cwd=work).stdout.splitlines():
+        commit, _, commit_tree = line.partition(" ")
+        if commit_tree == tree:
+            return commit
+    return synced
+
+
 def plan_advance(work: Path, *, stack: str, synced: str | None, onto: str, main: str | None,
                  reference: str | None = None, reconcile: bool = False, ports: dict[str, str] | None = None) -> Advance:
     base = git("merge-base", stack, onto, cwd=work).stdout.strip()
@@ -300,6 +317,7 @@ def plan_advance(work: Path, *, stack: str, synced: str | None, onto: str, main:
             raise StackError(EX_USAGE, f"{SYNCED_REF} is missing: run build first, it records the main the stack matches")
         if git("merge-base", "--is-ancestor", synced, main, cwd=work, check=False).returncode != 0:
             raise StackError(EX_ERROR, f"main no longer contains {synced[:12]}, the main the stack was last synced with; main was rewritten")
+        synced = equivalent_synced(work, stack, synced, main)
         absorbed = pending_user_commits(work, synced, main, [base, onto])
         if len(absorbed) > MAX_ABSORB:
             raise StackError(EX_ERROR, f"{len(absorbed)} commits on main look new to the stack (limit {MAX_ABSORB}); upstream history merged into main by hand?")

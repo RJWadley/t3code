@@ -199,6 +199,37 @@ class StackTests(unittest.TestCase):
         self.assertEqual(git(self.repo, "rev-list", "--count", f"{u3}..{stack.STACK_REF}"), "3")
         self.assertEqual(git(self.repo, "log", "--format=%s", f"{u3}..{stack.STACK_REF}").splitlines().count("fix(user): landed directly"), 1)
 
+    def test_a_candidate_a_person_integrated_into_main_by_hand_is_the_synced_commit_not_new_work(self):
+        self.build()
+        u2 = self.upstream_commit({"other.txt": "x\nY\nz\n"}, "upstream: other")
+        run(self.repo, "advance", "--onto", u2, "--main", "main")
+        synced_before = git(self.repo, "rev-parse", stack.SYNCED_REF)
+        # the same upstream tag merged into main by hand: its tree is exactly the stack's
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "merge: integrate upstream u2", u2)
+        integrated = git(self.repo, "rev-parse", "HEAD")
+        self.assertEqual(git(self.repo, "rev-parse", f"{integrated}^{{tree}}"), git(self.repo, "rev-parse", f"{self.stack_tip()}^{{tree}}"))
+        user = commit(self.repo, {"user.txt": "landed after the integration\n"}, "fix(user): after", "Dee", "2026-01-07T00:00:00+00:00")
+        # upstream edits the very line the integration brought in. Against the stale synced ref that is a conflict in a file the
+        # stack already carries; against the integrated commit it is a clean advance.
+        u3 = self.upstream_commit({"other.txt": "x\nY2\nz\n"}, "upstream: the same line again")
+        self.assertEqual(git(self.repo, "rev-parse", stack.SYNCED_REF), synced_before, "the recorded ref itself is not rewritten here")
+        # the reference the cadence's recorded resolutions are matched against is computed the same way
+        _, conflicted, clean = stack.stacked_reference(self.repo, self.stack_tip(), synced_before, "main", u3)
+        self.assertEqual((clean, conflicted), (True, []))
+        _, err = run(self.repo, "advance", "--onto", u3, "--main", "main")
+        self.assertIn("verification: exact", err, "a stale synced ref would make this 'partial': a conflict in a file the stack carries")
+        tip = self.stack_tip()
+        self.assertEqual(git(self.repo, "rev-parse", f"{tip}^{{tree}}"), git(self.repo, "merge-tree", "--write-tree", "main", u3))
+        subjects = git(self.repo, "log", "--format=%s", f"{u3}..{tip}").splitlines()
+        self.assertEqual(subjects.count("fix(user): after"), 1, "only what came after the integration is absorbed, once")
+
+    def test_a_synced_ref_that_main_already_equals_is_left_alone(self):
+        self.build()
+        u2 = self.upstream_commit({"other.txt": "x\nY\nz\n"}, "upstream: other")
+        run(self.repo, "advance", "--onto", u2, "--main", "main")
+        tip = self.stack_tip()
+        self.assertEqual(stack.equivalent_synced(self.repo, tip, git(self.repo, "rev-parse", stack.SYNCED_REF), "main"), git(self.repo, "rev-parse", stack.SYNCED_REF))
+
     def test_two_advances_never_make_a_stack_commit_a_public_ancestor(self):
         self.build()
         seen_stack_ids = set(self.stack_ids())
