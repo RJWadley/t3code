@@ -550,6 +550,7 @@ const upstreamMigrationEntries = [
   ],
   [190, "LaunchNotices", () => import("./Migrations/190_LaunchNotices.ts")],
   [191, "SubagentThreadIndex", () => import("./Migrations/191_SubagentThreadIndex.ts")],
+  [192, "RunInstanceExecutionOrder", () => import("./Migrations/192_RunInstanceExecutionOrder.ts")],
 ] as const;
 
 // Upstream's migrations keep the ids upstream gives them above; a database records the ids that
