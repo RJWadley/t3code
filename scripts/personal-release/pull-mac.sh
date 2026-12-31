@@ -78,6 +78,8 @@ if [[ "${1:-}" == --drain ]]; then
     rsync --partial --append-verify -e 'ssh -o BatchMode=yes -o ConnectTimeout=12' -rt "robbie:$remote/" "$dir/"
     python3 -B "$HOME/Projects/t3code-personal/scripts/personal-release/local_feed.py" "$version" --mac
     [[ "$(published_mac)" == "$n" ]] || { echo "pull-mac: $version did not publish" >&2; exit 1; }
+    # Good news too, once per version (deduplicated and ordered; see mac_alerts.py). Best effort: a failed send is retried by the next tick.
+    if [[ "${T3_MAC_ALERTS:-1}" != 0 ]]; then python3 -B "$(dirname "$(readlink -f "$0")")/mac_alerts.py" published || true; fi
   done
 fi
 

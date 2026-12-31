@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import json
 import os
 import subprocess
@@ -192,6 +194,157 @@ class AlertTests(unittest.TestCase):
         self.assertEqual(self.sent(), [])
         self.run_check(T3_ALERT_THREAD="thread:other")
         self.assertEqual(self.sent()[0][0], "thread:other")
+
+    # --- the good news: a Mac release PUBLISHED in the signed feed, once per version ---
+
+    def key(self):
+        if not hasattr(self, "_public"):
+            pem = self.root / "release.pem"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(pem)], check=True, capture_output=True)
+            der = subprocess.run(["openssl", "pkey", "-in", str(pem), "-pubout", "-outform", "DER"], check=True, capture_output=True).stdout
+            self._pem, self._public = pem, base64.b64encode(der).decode()
+        return self._pem, self._public
+
+    def mac_release(self, number, sign=True, corrupt=False, point_channel=True):
+        """A Mac release as local_feed.py leaves it: v0.2.N/ with the artifacts and a signed SHA256SUMS."""
+        version = f"0.2.{number}"
+        directory = self.t3 / "feed/mac" / f"v{version}"
+        directory.mkdir(parents=True, exist_ok=True)
+        files = {"latest-mac.yml": f"version: {version}\n", f"t3-{version}-darwin-arm64.tar.gz": "tar " + version, f"T3-Code-{version}-arm64.zip": "zip " + version}
+        lines = []
+        for name, body in files.items():
+            (directory / name).write_text(body)
+            lines.append(f"{hashlib.sha256(body.encode()).hexdigest()}  {name}\n")
+        (directory / "SHA256SUMS").write_text("".join(sorted(lines, key=lambda l: l[66:])))
+        if sign:
+            pem, _ = self.key()
+            subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(pem), "-in", str(directory / "SHA256SUMS"), "-out", str(directory / "SHA256SUMS.sig")], check=True, capture_output=True)
+        if corrupt:
+            (directory / f"T3-Code-{version}-arm64.zip").write_text("tampered")
+        if point_channel:
+            (self.t3 / "feed/mac/latest-mac.yml").write_text(f"version: {version}\n")
+
+    def tick(self, command="check", **env):
+        return self.run_check_command(command, T3_RELEASE_PUBLIC=self.key()[1], **env)
+
+    def run_check_command(self, command, **env):
+        full = {**os.environ, "HOME": str(self.home), "PATH": f"{self.bin}:{os.environ['PATH']}", "FAKE": str(self.fake), **env}
+        return subprocess.run(["python3", "-B", str(SCRIPT), command], env=full, text=True, capture_output=True, timeout=60)
+
+    def published(self):
+        return [m for _, m in self.sent() if "published:" in m]
+
+    def test_a_published_mac_release_is_announced_once_and_old_releases_never(self):
+        for number in (9, 10, 11):
+            self.feed_has(f"0.2.{number}")
+        self.mac_release(9)  # already published before this feature existed
+        self.view(built=["0.2.9", "0.2.10"])  # building is not publishing
+        self.assertEqual(self.tick().returncode, 0)
+        self.assertEqual(self.sent(), [], "0.2.9 is old news and 0.2.10 is only built, not published")
+        self.mac_release(10)
+        self.tick()
+        self.tick("published")
+        self.tick()
+        messages = self.published()
+        self.assertEqual(len(messages), 1, "one message per version however often it ticks")
+        self.assertEqual(self.sent()[0][0], THREAD)
+        self.assertIn("0.2.10", messages[0])
+        self.assertFalse((self.fake / "phone.log").exists(), "never a phone notification")
+        self.mac_release(11)
+        self.tick("published")
+        self.assertEqual([m.split()[3] for m in self.published()], ["0.2.10", "0.2.11"])
+
+    def test_a_drain_that_published_several_releases_while_the_thread_was_unreachable_catches_up_in_order(self):
+        for number in (9, 10, 11, 12):
+            self.feed_has(f"0.2.{number}")
+        self.mac_release(9)
+        self.tick()
+        (self.fake / "t3-down").touch()
+        for number in (10, 11, 12):
+            self.mac_release(number)
+        result = self.tick()
+        self.assertEqual(result.returncode, 0, "a send problem never fails the pull")
+        self.assertEqual(self.published(), [])
+        self.assertFalse(json.loads((self.t3 / "mac-published.json").read_text())["announced"], "an unsent announcement is not recorded")
+        (self.fake / "t3-down").unlink()
+        self.tick()
+        self.tick()
+        self.assertEqual([m.split()[3] for m in self.published()], ["0.2.10", "0.2.11", "0.2.12"])
+
+    def test_a_mac_that_is_offline_or_asleep_neither_blocks_nor_fakes_the_announcement(self):
+        self.feed_has("0.2.10")
+        self.mac_release(9)
+        self.tick()
+        (self.fake / "offline").touch()
+        self.tick()
+        self.assertEqual(self.published(), [], "nothing is published yet")
+        self.mac_release(10)
+        self.tick()
+        self.assertEqual(len(self.published()), 1, "the feed, not the Mac, says it is published")
+
+    def test_an_unsigned_or_tampered_release_is_not_announced_until_it_verifies(self):
+        self.feed_has("0.2.10")
+        self.mac_release(9)
+        self.tick()
+        self.mac_release(10, sign=False)
+        self.assertIn("does not verify", self.tick().stderr)
+        self.mac_release(10, corrupt=True)
+        self.assertIn("does not verify", self.tick().stderr)
+        self.assertEqual(self.published(), [])
+        self.mac_release(10)
+        self.tick()
+        self.assertEqual(len(self.published()), 1)
+
+    def test_a_release_signed_by_another_key_is_not_announced(self):
+        self.feed_has("0.2.10")
+        self.mac_release(9)
+        self.tick()
+        self.mac_release(10)
+        other = self.run_check_command("check", T3_RELEASE_PUBLIC=base64.b64encode(b"not a key").decode())
+        self.assertEqual(other.returncode, 0)
+        self.assertEqual(self.published(), [])
+
+    def test_a_release_the_channel_file_does_not_point_at_yet_is_not_announced(self):
+        self.feed_has("0.2.10")
+        self.mac_release(9)
+        self.tick()
+        self.mac_release(10, point_channel=False)
+        self.tick()
+        self.assertEqual(self.published(), [])
+
+    def test_an_open_question_on_the_thread_holds_the_announcement_and_it_is_sent_once_later(self):
+        self.feed_has("0.2.10")
+        self.mac_release(9)
+        self.tick()
+        self.mac_release(10)
+        (self.fake / "pending").write_text("1")
+        self.tick()
+        self.assertEqual(self.published(), [])
+        (self.fake / "pending").write_text("0")
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.published()), 1)
+
+    def test_the_since_mark_can_be_set_and_dry_run_sends_and_records_nothing(self):
+        self.mac_release(9)
+        self.mac_release(10)
+        env = {**os.environ, "HOME": str(self.home), "PATH": f"{self.bin}:{os.environ['PATH']}", "FAKE": str(self.fake), "T3_RELEASE_PUBLIC": self.key()[1], "T3_MAC_PUBLISHED_SINCE": "0.2.10"}
+        out = subprocess.run(["python3", "-B", str(SCRIPT), "published", "--dry-run"], env=env, text=True, capture_output=True)
+        self.assertIn("published: 0.2.10", out.stdout)
+        self.assertNotIn("published: 0.2.9 ", out.stdout)
+        self.assertEqual(self.sent(), [])
+        self.assertFalse((self.t3 / "mac-published.json").exists(), "a dry run records nothing, not even the since mark")
+        self.assertEqual(self.tick("published", T3_MAC_PUBLISHED_SINCE="0.2.10").returncode, 0)
+        self.assertEqual(len(self.published()), 1)
+
+    def test_the_announcement_names_the_upstream_nightly_it_was_built_on(self):
+        self.feed_has("0.2.10")
+        self.mac_release(9)
+        self.tick()
+        (self.t3 / "releases.json").write_text(json.dumps({"releases": [{"version": "0.2.10", "upstream_tag": "v0.1.19-nightly.20261231.7058"}]}))
+        self.mac_release(10)
+        self.tick()
+        self.assertIn("v0.1.19-nightly.20261231.7058", self.published()[0])
 
 
 if __name__ == "__main__":

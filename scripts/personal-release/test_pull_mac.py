@@ -1,5 +1,6 @@
 """pull-mac.sh publishes Mac builds to the private feed in order, never skipping a built release and never going backwards."""
 
+import base64
 import os
 import stat
 import subprocess
@@ -186,6 +187,39 @@ class PullMacTests(unittest.TestCase):
         self.mac_built(11)  # the pre-index Mac script built only the latest
         self.run_pull()
         self.assertEqual(self.published(), ["0.2.11"])
+
+    def test_each_published_release_is_announced_once_to_the_lead_after_the_drain_and_never_again(self):
+        # A publisher that leaves what the real one leaves: feed/mac/v<version>/ with a signed SHA256SUMS.
+        pem = self.root / "key.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(pem)], check=True, capture_output=True)
+        der = subprocess.run(["openssl", "pkey", "-in", str(pem), "-pubout", "-outform", "DER"], check=True, capture_output=True).stdout
+        (self.home / "Projects/t3code-personal/scripts/personal-release/local_feed.py").write_text(f"""import hashlib, os, subprocess, sys
+from pathlib import Path
+home = Path(os.environ["HOME"]) / ".local/share/t3-personal"
+v = sys.argv[1]
+d = home / "feed/mac" / f"v{{v}}"
+d.mkdir(parents=True)
+files = {{"latest-mac.yml": f"version: {{v}}\\n", f"t3-{{v}}-darwin-arm64.tar.gz": "t", f"T3-Code-{{v}}-arm64.zip": "z"}}
+for name, body in files.items():
+    (d / name).write_text(body)
+(d / "SHA256SUMS").write_text("".join(f"{{hashlib.sha256(b.encode()).hexdigest()}}  {{n}}\\n" for n, b in sorted(files.items())))
+subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", {str(pem)!r}, "-in", str(d / "SHA256SUMS"), "-out", str(d / "SHA256SUMS.sig")], check=True)
+(home / "feed/mac/latest-mac.yml").write_text(f"version: {{v}}\\n")
+open(os.environ["FAKE_LOG"], "a").write(v + "\\n")
+""")
+        (self.bin / "t3").write_text('#!/bin/bash\n[[ "$2" == show ]] && { echo \'{"thread":{"pendingRequestCount":0}}\'; exit 0; }\nprintf "%s\\n" "$4" >> "$FAKE_LOG.sent"\n')
+        (self.bin / "t3").chmod(0o755)
+        os.environ["T3_RELEASE_PUBLIC"] = base64.b64encode(der).decode()
+        self.addCleanup(os.environ.pop, "T3_RELEASE_PUBLIC")
+        sent = Path(str(self.log) + ".sent")
+        self.feed_has(10, 11)
+        self.mac_built(10, 11)
+        self.run_pull()
+        self.assertEqual(self.published(), ["0.2.10", "0.2.11"])
+        self.assertEqual([line.split()[3] for line in sent.read_text().splitlines()], ["0.2.10", "0.2.11"])
+        self.run_pull()
+        self.run_pull()
+        self.assertEqual(len(sent.read_text().splitlines()), 2, "later ticks do not repeat it")
 
 
 if __name__ == "__main__":
