@@ -11,6 +11,12 @@ from release_notes import record as record_publication
 from sign_release import digest, require, sign_apk, sign_manifest
 
 
+def published_versions(feed, number):
+    """Every release the feed holds (immutable v0.2.N directories that carry a signed manifest) plus the one being published."""
+    held = {int(p.name.rsplit(".", 1)[1]) for p in feed.glob("v0.2.*") if re.fullmatch(r"v0\.2\.[1-9]\d*", p.name) and (p / "SHA256SUMS").exists()}
+    return sorted(held | {number})
+
+
 def publish(home, version, mac=False):
     require(re.fullmatch(r"0\.2\.[1-9]\d*", version), "Invalid version")
     number = int(version.split(".")[-1])
@@ -55,6 +61,8 @@ def publish(home, version, mac=False):
                 ]
                 for item in ["source.txt", "rebase.patch"]:
                     shutil.copyfile(stage / item, payload / item)
+                # A signed, ascending index of what the feed holds, so the Mac can build every release in order, not just the latest.
+                (payload / "versions.txt").write_text("".join(f"0.2.{n}\n" for n in published_versions(feed, number)))
                 if (stage / "release.json").exists():
                     # The notes are signed with everything else, so what the feed says about a release cannot be swapped.
                     require((stage / "release-notes.md").stat().st_size > 0, "Empty release notes")

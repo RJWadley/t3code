@@ -46,17 +46,36 @@ export function parseSource(text) {
 
 const sha256 = (buffer) => NodeCrypto.createHash("sha256").update(buffer).digest("hex");
 
+// The feed's index of published versions, one per line, strictly ascending, ending with this release's own version.
+export function parseVersions(text, latest) {
+  if (!text.endsWith("\n")) throw new Error("Invalid versions index");
+  const versions = text.slice(0, -1).split("\n");
+  let previous = 0;
+  for (const version of versions) {
+    const match = /^0\.2\.([1-9][0-9]*)$/.exec(version);
+    if (!match || Number(match[1]) <= previous) throw new Error("Invalid versions index");
+    previous = Number(match[1]);
+  }
+  if (versions[versions.length - 1] !== latest) throw new Error("Versions index does not end with the signed version");
+  return versions;
+}
+
 function checkedFiles(dir, names, publicKeyBase64) {
   const manifest = NodeFS.readFileSync(NodePath.join(dir, "SHA256SUMS"));
   const signature = NodeFS.readFileSync(NodePath.join(dir, "SHA256SUMS.sig"));
   verifySignature(manifest, signature, publicKeyBase64);
   const hashes = parseManifest(manifest.toString("utf8"));
-  for (const name of names) {
+  const indexed = NodeFS.existsSync(NodePath.join(dir, "versions.txt"));
+  // An index beside the source counts only if the signature covers it.
+  if (indexed && !hashes.has("versions.txt")) throw new Error("versions.txt is not covered by the signed manifest");
+  for (const name of indexed ? [...names, "versions.txt"] : names) {
     if (sha256(NodeFS.readFileSync(NodePath.join(dir, name))) !== hashes.get(name)) {
       throw new Error(`${name} does not match the signed manifest`);
     }
   }
-  return parseSource(NodeFS.readFileSync(NodePath.join(dir, "source.txt"), "utf8"));
+  const source = parseSource(NodeFS.readFileSync(NodePath.join(dir, "source.txt"), "utf8"));
+  const versions = indexed ? parseVersions(NodeFS.readFileSync(NodePath.join(dir, "versions.txt"), "utf8"), source.version) : [];
+  return { ...source, versions };
 }
 
 export function verifyLatest(dir, publicKeyBase64 = PUBLIC) {
@@ -71,8 +90,9 @@ export function verifyVersion(dir, version, publicKeyBase64 = PUBLIC) {
   return source;
 }
 
-function print({ version, fork, upstream, tree }) {
+function print({ version, fork, upstream, tree, versions }) {
   console.log(`version=${version}\nfork=${fork}\nupstream=${upstream}\ntree=${tree}`);
+  if (versions && versions.length > 0) console.log(`versions=${versions.join(",")}`);
 }
 
 function main(argv) {
