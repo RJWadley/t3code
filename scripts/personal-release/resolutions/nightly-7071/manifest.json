@@ -82,7 +82,12 @@
       "base": "",
       "theirs": "",
       "merged": "c16b6bec33f9f90a5e0ef43869446f2803976d7d",
-      "resolved": "32bca539044aba4ccd2efbab1d2c9e1278868de7"
+      "resolved": "32bca539044aba4ccd2efbab1d2c9e1278868de7",
+      "requires": {
+        "packages/client-runtime/src/state/threadSubagents.ts": "c4b7b8fe1438272ec366dcf23fa3fd71d4bb76f4"
+      },
+      "retire_with": "pingdotgg/t3code#67294",
+      "why": "upstream replaced childShellsComplete with excludedChildIds in threadSubagents.ts (the fix that preceded e7068b2 lacks it); LeadThreadsPanel.tsx is added by PR #67294 and its own version replaces this adaptation when the PR merges"
     }
   ]
 }

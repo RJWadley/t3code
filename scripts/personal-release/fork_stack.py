@@ -50,6 +50,7 @@ from pathlib import Path
 EX_ERROR, EX_USAGE, EX_CONFLICT, EX_DIVERGED = 1, 2, 6, 7
 NO_SIGNING = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "commit.gpgsign", "GIT_CONFIG_VALUE_0": "false"}
 STACK_REF = "refs/stack/personal"
+ADAPTATION_TRAILER = "Fork-Adaptation-For"
 SYNCED_REF = "refs/stack/synced"  # the main commit the stack is known to be equivalent to
 
 
@@ -134,8 +135,15 @@ def unlayer(work: Path, path: str, reference: str, ahead: list[str]) -> bytes | 
     return content
 
 
+def adaptation_trailers(adapted: dict[str, str] | None, files: list[str]) -> str:
+    """`Fork-Adaptation-For: owner/repo#N` for each tracked PR whose merge makes a reconciled adaptation unnecessary, so the
+    tracker retires the reconcile commit together with the PR's port."""
+    keys = sorted({adapted[f] for f in files if adapted and adapted.get(f)})
+    return "\n\n" + "\n".join(f"{ADAPTATION_TRAILER}: {key}" for key in keys) if keys else ""
+
+
 def replay(work: Path, commits: list[str], onto: str, reference: str | None, reconcile: bool = False,
-           adapted: frozenset[str] = frozenset()) -> Replay:
+           adapted: dict[str, str] | None = None) -> Replay:
     """Cherry-pick `commits` onto `onto` in order. Conflicted paths come from `reference` (a tree-ish)
     or the replay stops with EX_CONFLICT and the clone is reset."""
     git("checkout", "--quiet", "--detach", onto, cwd=work)
@@ -185,12 +193,12 @@ def replay(work: Path, commits: list[str], onto: str, reference: str | None, rec
         if out.residual:
             # Paths a recorded adaptation changed cannot be replayed (their commit applies cleanly with the old calls): they, and
             # only they, may be closed by the visible reconcile commit without asking for --reconcile.
-            reconcile = reconcile or set(out.residual) <= adapted
+            reconcile = reconcile or set(out.residual) <= set(adapted or {})
             if not reconcile:
                 raise StackError(EX_DIVERGED, f"stack tree differs from the reference in {len(out.residual)} files: {', '.join(out.residual[:10])}")
             tree = tree_of(work, reference)
             out.head = git("commit-tree", tree, "-p", out.head, "-m",
-                           "chore(fork): reconcile the patch stack with its reference tree\n\nFiles: " + ", ".join(out.residual),
+                           "chore(fork): reconcile the patch stack with its reference tree\n\nFiles: " + ", ".join(out.residual) + adaptation_trailers(adapted, out.residual),
                            cwd=work, env={"GIT_AUTHOR_NAME": "fork-stack", "GIT_AUTHOR_EMAIL": "fork-stack@localhost",
                                            "GIT_COMMITTER_NAME": "fork-stack", "GIT_COMMITTER_EMAIL": "fork-stack@localhost"}).stdout.strip()
             out.outcomes.append((out.head, "reconciled", out.residual))
@@ -313,7 +321,7 @@ def equivalent_synced(work: Path, stack: str, synced: str, main: str) -> str:
 
 def plan_advance(work: Path, *, stack: str, synced: str | None, onto: str, main: str | None,
                  reference: str | None = None, reconcile: bool = False, ports: dict[str, str] | None = None,
-                 adapted: frozenset[str] = frozenset()) -> Advance:
+                 adapted: dict[str, str] | None = None) -> Advance:
     base = git("merge-base", stack, onto, cwd=work).stdout.strip()
     commits = apply_ports(work, git("rev-list", "--reverse", "--topo-order", "--no-merges", f"{base}..{stack}", cwd=work).stdout.split(), ports or {})
     absorbed: list[str] = []

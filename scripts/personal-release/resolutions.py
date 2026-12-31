@@ -11,7 +11,10 @@ existing verification then enforces. Unrelated changes on either side do not mat
 
 A manifest may also carry `adaptations`: a file that merges CLEANLY but no longer builds, because upstream changed an API the fork's own
 code calls (a fork-only file, so no conflict ever flags it). An adaptation is keyed on the three sides AND on `merged`, the blob the clean
-merge produces, and replaces that blob only when all four match. The stack replay cannot reproduce such a change (the commit that adds the
+merge produces, and replaces that blob only when all four match. It may also pin `requires`: blobs, in the upstream target, of files whose
+shape the adaptation depends on (for the example above, the module that now offers excludedChildIds). Without that pin the same four
+blobs recur on an older upstream that does not have the new API yet, and the adaptation would break it. `retire_with` names the tracked PR
+(`owner/repo#N`) whose merge makes the adaptation unnecessary: the reconcile commit then carries a trailer and is retired with the port. The stack replay cannot reproduce such a change (the commit that adds the
 file replays cleanly with the old calls), so the paths it adapted come back with the reference and the advance may close exactly those, and
 nothing else, with one visible reconcile commit.
 """
@@ -68,8 +71,9 @@ def reference_for(work: Path, stack: str, synced: str, main: str, onto: str, roo
     return tree, notes
 
 
-def reference_and_adapted(work: Path, stack: str, synced: str, main: str, onto: str, root: Path | None = None) -> tuple[str | None, list[str], list[str]]:
-    """`reference_for` plus the paths an adaptation (not a conflict resolution) changed in the reference tree."""
+def reference_and_adapted(work: Path, stack: str, synced: str, main: str, onto: str, root: Path | None = None) -> tuple[str | None, list[str], dict[str, str]]:
+    """`reference_for` plus the paths an adaptation (not a conflict resolution) changed in the reference tree, each with the
+    tracked PR (or "") whose merge retires it."""
     tree, conflicted, clean = fork_stack.stacked_reference(work, stack, synced, main, onto)
     folder = root or directory()
     known, adaptations = entries(folder), entries(folder, "adaptations")
@@ -83,11 +87,12 @@ def reference_and_adapted(work: Path, stack: str, synced: str, main: str, onto: 
         if path in conflicted:
             continue  # a conflict needs a resolution of its own
         got, merged = sides(path), blob(work, tree, path)
-        match = [(e, d) for e, d in candidates if merged == e["merged"] and all(got[side] == e[side] for side in got)]
+        match = [(e, d) for e, d in candidates if merged == e["merged"] and all(got[side] == e[side] for side in got)
+                 and all(blob(work, onto, required) == want for required, want in e.get("requires", {}).items())]
         if match:
             adapted[path] = match[0]
     if clean and not adapted:
-        return None, [], []
+        return None, [], {}
     notes, chosen = [], {}
     for path in conflicted:
         got = sides(path)
@@ -102,14 +107,14 @@ def reference_and_adapted(work: Path, stack: str, synced: str, main: str, onto: 
             moved = sorted({side for e, _ in candidates for side in got if got[side] != e[side]})
             notes.append(f"{path}: recorded resolution is for other inputs (moved: {', '.join(moved)})")
     if notes:
-        return None, notes, []
+        return None, notes, {}
     with tempfile.TemporaryDirectory() as tmp:
         env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
         git("read-tree", tree, cwd=work, env=env)
         for path, (entry, directory_) in [*chosen.items(), *adapted.items()]:
             written = _hash_object(work, directory_ / "resolved" / (path + RESOLVED_SUFFIX))
             if written != entry["resolved"]:
-                return None, [f"{path}: the recorded resolved file does not match its recorded id"], []
+                return None, [f"{path}: the recorded resolved file does not match its recorded id"], {}
             mode = git("ls-tree", tree, "--", path, cwd=work).stdout.split()[0]
             git("update-index", "--add", "--cacheinfo", f"{mode},{written},{path}", cwd=work, env=env)
         said = []
@@ -117,7 +122,7 @@ def reference_and_adapted(work: Path, stack: str, synced: str, main: str, onto: 
             said.append(f"{len(chosen)} conflicted path(s) resolved from recorded inputs: " + ", ".join(sorted(chosen)))
         if adapted:
             said.append(f"{len(adapted)} merged path(s) adapted to upstream's change from recorded inputs: " + ", ".join(sorted(adapted)))
-        return git("write-tree", cwd=work, env=env).stdout.strip(), said, sorted(adapted)
+        return git("write-tree", cwd=work, env=env).stdout.strip(), said, {path: entry.get("retire_with", "") for path, (entry, _) in sorted(adapted.items())}
 
 
 def _hash_object(work: Path, path: Path) -> str:

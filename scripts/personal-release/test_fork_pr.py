@@ -218,6 +218,40 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(plan["drop"], [w.stack_port()])
         self.assertIn("same patch", plan["source"]["verified"])
 
+    def reconcile_commit(self, trailer):
+        w = self.w
+        body = "chore(fork): reconcile the patch stack with its reference tree\n\nFiles: feature/a.txt" + (f"\n\n{trailer}" if trailer else "")
+        commit(w.repo, {"feature/a.txt": "a1\nadapted to a newer upstream API\n"}, body, "fork-stack")
+        w.build_stack()
+        return [c for c in git(w.repo, "rev-list", "--reverse", f"{w.t1}..refs/stack/personal").split()
+                if git(w.repo, "log", "-1", "--format=%s", c).startswith("chore(fork): reconcile")][0]
+
+    def test_a_reconcile_commit_made_for_the_ports_files_is_retired_with_the_port_when_the_pr_merges(self):
+        w = self.w
+        reconcile = self.reconcile_commit(f"{fork_stack.ADAPTATION_TRAILER}: upstream#7")
+        squash = w.up_commit(w.port_files, "feat: captain (#7)")
+        w.set_info("MERGED", squash)
+        _, plan = w.plan(expect=0)
+        self.assertEqual(plan["action"], "drop")
+        self.assertEqual(sorted(plan["drop"]), sorted([w.stack_port(), reconcile]))
+
+    def test_a_reconcile_commit_without_the_trailer_still_stops_the_retirement_for_a_person(self):
+        w = self.w
+        self.reconcile_commit("")
+        squash = w.up_commit(w.port_files, "feat: captain (#7)")
+        w.set_info("MERGED", squash)
+        code, plan = w.plan()
+        self.assertEqual(code, sync.EX_BLOCKED)
+        self.assertEqual(plan["review"][0]["kind"], "adaptation-at-merge")
+
+    def test_a_trailer_for_another_pr_does_not_retire_a_reconcile_commit(self):
+        w = self.w
+        self.reconcile_commit(f"{fork_stack.ADAPTATION_TRAILER}: upstream#99")
+        squash = w.up_commit(w.port_files, "feat: captain (#7)")
+        w.set_info("MERGED", squash)
+        code, plan = w.plan()
+        self.assertEqual((code, plan["review"][0]["kind"]), (sync.EX_BLOCKED, "adaptation-at-merge"))
+
     def test_a_merge_that_changed_the_content_stops_for_review(self):
         w = self.w
         squash = w.up_commit({"feature/a.txt": "a1 edited by the maintainers\n", "feature/b.txt": "b1\n"}, "feat: captain (#7)")

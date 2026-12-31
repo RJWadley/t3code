@@ -573,7 +573,7 @@ def build_plan(work: Path, *, number: int, slug: str, info: PrInfo, head: str, o
         if info.state == "CLOSED":
             raise Review("closed", f"PR #{number} was closed without merging; keep the port or retire it by hand")
         if info.state == "MERGED":
-            return merged_plan(work, plan, info, head, onto, ported, stack_only, config)
+            return merged_plan(work, plan, info, head, onto, ported, stack_only, config, key)
         return open_plan(work, plan, number=number, slug=slug, head=head, onto=onto, stack=stack, stack_only=stack_only,
                          ported=ported, excludes=excludes, all_commits=all_commits, scope_globs=scope_globs, config=config)
     except Review as review:
@@ -582,7 +582,7 @@ def build_plan(work: Path, *, number: int, slug: str, info: PrInfo, head: str, o
         return plan
 
 
-def merged_plan(work, plan: Plan, info: PrInfo, head, onto, ported: Ported, stack_only: list[str], config: TrackedConfig) -> Plan:
+def merged_plan(work, plan: Plan, info: PrInfo, head, onto, ported: Ported, stack_only: list[str], config: TrackedConfig, key: str = "") -> Plan:
     mc = info.merge_commit
     if not mc:
         raise Review("content-mismatch", "GitHub reports the PR merged but gave no merge commit")
@@ -593,6 +593,10 @@ def merged_plan(work, plan: Plan, info: PrInfo, head, onto, ported: Ported, stac
         return plan
     how = verify_inclusion(work, head, mc)
     retire = list(ported.stack_commits)  # the original (legacy) port and every incremental one
+    # A reconcile commit the stack made to adapt the port's files to a newer upstream API (fork_stack.ADAPTATION_TRAILER) exists only
+    # because the port did; once upstream carries the PR it carries its own, current version of those files.
+    retire += [c for c in stack_only if c not in retire and key and
+               f"{fork_stack.ADAPTATION_TRAILER}: {key}" in [line.strip() for line in git("log", "-1", "--format=%B", c, cwd=work).stdout.splitlines()]]
     # Personal adaptations must not be dropped with the port: any other stack commit that touches files the PR adds is
     # either acknowledged in the config or stops the retirement for a person to look at.
     base = git("merge-base", head, onto, cwd=work, check=False).stdout.strip() or onto

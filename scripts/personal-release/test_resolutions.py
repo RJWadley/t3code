@@ -182,17 +182,49 @@ class RecordedResolutionTests(cad.CadenceCase):
         self.assertNotIn("adapted", log)
         self.assertEqual(git(self.w.repo, "show", f"{self.candidate(N3)}:calls.txt"), "oldApi(x)")
 
+    def test_an_adaptation_pinned_to_the_api_it_needs_is_not_applied_to_an_upstream_without_it(self):
+        sha = self.adaptable_nightly()  # the nightly's elsewhere.txt stands in for the module that offers the new API
+        pinned = git(self.w.repo, "rev-parse", f"{sha}:elsewhere.txt")
+        self.adaptation(sha, requires={"elsewhere.txt": pinned})
+        self.assertIn("adapted", self.tick("--max-per-run", "5"))
+        self.assertEqual(git(self.w.repo, "show", f"{self.candidate(N3)}:calls.txt"), "newApi(x)")
+
+    def test_an_adaptation_whose_required_blob_is_not_in_the_target_is_left_alone(self):
+        sha = self.adaptable_nightly()
+        self.adaptation(sha, requires={"elsewhere.txt": "a" * 40})  # an older upstream: the file has other content (or is absent)
+        log = self.tick("--max-per-run", "5")
+        self.assertNotIn("adapted", log)
+        self.assertEqual(self.builds(), [N2, N3])
+        self.assertEqual(git(self.w.repo, "show", f"{self.candidate(N3)}:calls.txt"), "oldApi(x)")
+        self.assertNotIn("reconcile", git(self.w.repo, "log", "--format=%s", "refs/stack/personal"))
+
+    def test_the_reconcile_commit_names_the_pr_whose_merge_retires_it(self):
+        sha = self.adaptable_nightly()
+        self.adaptation(sha, retire_with="owner/repo#7")
+        self.tick("--max-per-run", "5")
+        message = git(self.w.repo, "log", "-1", "--format=%B", "refs/stack/personal")
+        self.assertIn("Fork-Adaptation-For: owner/repo#7", message.splitlines())
+        self.assertIn("Files: calls.txt", message)
+
     def test_nothing_but_adapted_paths_may_be_closed_by_the_reconcile_commit(self):
         sha = self.adaptable_nightly()
         self.adaptation(sha)
         # a reference that differs from the replay in a path no adaptation named is still refused
         tree, _, adapted = resolutions.reference_and_adapted(self.w.repo, git(self.w.repo, "rev-parse", fork_stack.STACK_REF),
                                                            git(self.w.repo, "rev-parse", fork_stack.SYNCED_REF), git(self.w.repo, "rev-parse", "origin/main"), sha)
-        self.assertEqual(adapted, ["calls.txt"])
+        self.assertEqual(adapted, {"calls.txt": ""})
         with self.assertRaises(fork_stack.StackError) as refused:
             fork_stack.plan_advance(self.w.repo, stack=git(self.w.repo, "rev-parse", fork_stack.STACK_REF), synced=git(self.w.repo, "rev-parse", fork_stack.SYNCED_REF),
-                                    onto=sha, main=git(self.w.repo, "rev-parse", "origin/main"), reference=tree, adapted=frozenset({"somewhere-else.txt"}))
+                                    onto=sha, main=git(self.w.repo, "rev-parse", "origin/main"), reference=tree, adapted={"somewhere-else.txt": ""})
         self.assertEqual(refused.exception.code, fork_stack.EX_DIVERGED)
+
+    def test_every_committed_adaptation_pins_the_upstream_api_it_needs_and_says_what_retires_it(self):
+        committed = Path(resolutions.__file__).with_name("resolutions")
+        found = [entry for known in resolutions.entries(committed, "adaptations").values() for entry, _ in known]
+        self.assertTrue(found, "nightly 7071's adaptation is committed")
+        for entry in found:
+            self.assertTrue(entry.get("requires"), f"{entry['path']}: an adaptation that pins nothing recurs on any upstream with the same blobs")
+            self.assertRegex(entry.get("retire_with", ""), r"^[^/#\s]+/[^/#\s]+#\d+$", entry["path"])
 
     def test_the_fingerprint_changes_with_what_is_recorded_and_only_then(self):
         root = self.root / "fp"
