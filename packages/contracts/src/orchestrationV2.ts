@@ -4340,6 +4340,8 @@ export const OrchestrationV2Command = Schema.Union([
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     parentThreadId: ThreadId,
+    /** Set when the task runs in another project than its parent. */
+    projectId: Schema.optional(ProjectId),
     parentRunId: RunId,
     parentNodeId: NodeId,
     task: TrimmedNonEmptyString,
@@ -5524,6 +5526,10 @@ export const OrchestrationV2SearchThreadInput = Schema.Struct({
   query: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
   /** The client's translation of an answered card's "None selected" label; English when omitted. */
   noneSelectedLabel: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+  /** Enables sent-message results only for clients that render and locate those rows. */
+  findSentMessages: Schema.optionalKey(Schema.Boolean),
+  /** Skips the work a captain's chat hides. Clients leave it out while they show that work. */
+  skipCaptainWork: Schema.optionalKey(Schema.Boolean),
   index: Schema.optionalKey(NonNegativeInt),
   offset: Schema.optionalKey(Schema.Int),
   start: Schema.optionalKey(

@@ -3095,7 +3095,7 @@ export default function ChatView(props: ChatViewProps) {
     if (activeThreadRef === null) return;
     useComposerDraftStore
       .getState()
-      .addThreadContexts(activeThreadRef, [threadContextRecord(threadRef, title)], {
+      .addThreadContexts(composerDraftTarget, [threadContextRecord(threadRef, title)], {
         insertAtCaret: false,
       });
     focusComposerStable();
@@ -4415,6 +4415,7 @@ export default function ChatView(props: ChatViewProps) {
               providerInstanceId: activeProviderInstanceId,
               thread: activeThreadRef,
               enabled: threadFindEnabled,
+              skipCaptainWork: captainView !== null,
             }}
             store={chatCanvasStore}
             rightPanelOpen={rightPanelOpen}

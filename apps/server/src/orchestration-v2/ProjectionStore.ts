@@ -276,14 +276,7 @@ type LimitRecoveryRow = ProjectionLimitRecoveryCandidate & { readonly latestRunM
 
 export type ProjectionThreadPullRequests = Pick<
   OrchestrationV2AppThread,
-  | "id"
-  | "projectId"
-  | "lineage"
-  | "takenOver"
-  | "settledOverride"
-  | "settledAt"
-  | "pullRequests"
-  | "handoff"
+  "id" | "projectId" | "lineage" | "settledOverride" | "settledAt" | "pullRequests" | "handoff"
 >;
 
 export type ProjectionSettlementCandidate = Pick<
@@ -1915,6 +1908,7 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
     | "latestRunId"
     | "hasActionableProposedPlan"
     | "runningSubagentCount"
+    | "captain"
   >;
 
 type ShellThreadRow = {
@@ -14309,7 +14303,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   id: thread.id,
                   projectId: thread.projectId,
                   lineage: thread.lineage,
-                  ...(thread.takenOver === undefined ? {} : { takenOver: thread.takenOver }),
                   settledOverride: thread.settledOverride,
                   settledAt: thread.settledAt,
                   ...(thread.handoff === undefined ? {} : { handoff: thread.handoff }),
@@ -14997,6 +14990,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               hasActionableProposedPlan: state.hasActionableProposedPlan,
               title: state.thread.title,
               lineage: state.thread.lineage,
+              ...(state.thread.captain == null ? {} : { captain: state.thread.captain }),
               ...(state.thread.delegatedFrom == null
                 ? {}
                 : { delegatedFrom: state.thread.delegatedFrom }),

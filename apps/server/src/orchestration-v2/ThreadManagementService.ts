@@ -1010,7 +1010,7 @@ const make = Effect.gen(function* () {
         return orchestrator.getThreadRecords(command.parentThreadId, []).pipe(
           Effect.flatMap((parent) =>
             assertProviderInstanceEnabled({
-              projectId: parent.thread.projectId,
+              projectId: command.projectId ?? parent.thread.projectId,
               commandId: command.commandId,
               instanceId: command.modelSelection.instanceId,
             }),
@@ -1329,6 +1329,7 @@ const make = Effect.gen(function* () {
     return true;
   });
 
+  /** Untraced: the lookup is part of its caller's span. */
   const activeCaptainRun = Effect.fnUntraced(function* (
     input: { readonly threadId: ThreadId; readonly commandId: CommandId },
     commandType: "captain_question.record" | "captain_status.record",

@@ -492,7 +492,7 @@ describe("Spec: Context milestone reminders", () => {
         // The captain's brief rides along with every message it hears, reminders included.
         Story.call(Provider.steerTurn, {
           threadId: worker,
-          text: /^\[context-monitor\] Context is at 96%[\s\S]*\[T3 Code: you are the captain; never do work yourself\. Call `message_user` only if the user needs an answer/,
+          text: /^\[context-monitor\] Context is at 96%[\s\S]*\[T3 Code: you are the captain; never do work yourself\. Call `message_user` only when a request finishes/,
         }),
         Story.succeed(Provider.steerTurn),
         Story.emit(Provider.steerUpdated(worker, { status: "completed" })),
