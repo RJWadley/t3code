@@ -24,7 +24,14 @@ if [[ -d "$root/stage/$version" ]]; then
 fi
 ref=$(git -C "$repo" ls-remote origin refs/heads/main | cut -f1)
 upstream=$(git -C "$repo" remote get-url upstream)
-tag=$(git ls-remote --refs --tags "$upstream" 'v*-nightly.*' | awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$/ {print $2}' | sort -V | tail -1)
+if [[ -n "${T3_PERSONAL_UPSTREAM_TAG:-}" ]]; then
+  # fork_sync.py picked an exact tag (any channel it follows): build that one, not the newest nightly.
+  [[ "$T3_PERSONAL_UPSTREAM_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+(-nightly\.[0-9]{8}\.[0-9]+)?|android-beta-[0-9]+)$ ]]
+  tag="refs/tags/$T3_PERSONAL_UPSTREAM_TAG"
+  git ls-remote --exit-code --refs --tags "$upstream" "$tag" >/dev/null
+else
+  tag=$(git ls-remote --refs --tags "$upstream" 'v*-nightly.*' | awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$/ {print $2}' | sort -V | tail -1)
+fi
 [[ -n "$tag" && "$ref" =~ ^[0-9a-f]{40}$ ]]
 work=$(mktemp -d "$root/build.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
