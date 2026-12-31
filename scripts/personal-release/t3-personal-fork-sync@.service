@@ -1,0 +1,12 @@
+[Unit]
+Description=T3 personal fork: follow upstream channel %i
+
+[Service]
+Type=oneshot
+# Template unit, NOT installed by install-timers.sh. The instance is the channel (nightly, stable or
+# play-alpha) so nothing runs until one is enabled on purpose: systemctl --user enable --now
+# t3-personal-fork-sync@<channel>.timer. Disable t3-personal-nightly.timer first: both would build.
+ExecStart=/bin/bash %h/Projects/t3code-personal/scripts/personal-release/sync-upstream.sh %i --push --build
+TimeoutStartSec=4h
+Nice=10
+Environment=GIT_TERMINAL_PROMPT=0

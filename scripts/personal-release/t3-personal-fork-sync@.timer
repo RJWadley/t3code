@@ -1,0 +1,11 @@
+[Unit]
+Description=T3 personal fork: poll upstream channel %i
+
+[Timer]
+# A no-op poll is two ls-remote calls and a state-file read; it clones only when a new tag appears.
+OnCalendar=*:0/20
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target
