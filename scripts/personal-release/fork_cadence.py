@@ -32,6 +32,7 @@ from pathlib import Path
 
 import fork_stack
 import fork_sync
+import resolutions
 from fork_sync import (EX_BLOCKED, EX_ERROR, EX_OK, EX_USAGE, Lock, SyncError, block, build_and_record, channel_tags, clone_work,
                        conflict_report, fetch_tag, git, integrate_stack, log, load_state, now, release_published, remote_head,
                        run_gate, save_state, store_candidate, tag_key)
@@ -77,6 +78,25 @@ def realign_stack(ctx, work: Path, tag: str, tag_sha: str, fork_head: str) -> No
         raise SyncError(EX_ERROR, f"could not rebuild the patch stack from main on {tag}")
 
 
+def with_recorded_resolutions(ctx, work: Path, tag: str, tag_sha: str, fork_head: str, args):
+    """When advancing onto this tag would conflict, use the recorded resolutions, but only if EVERY conflicted path has one written for
+    exactly its current inputs; the stack replay must then land on exactly the resolved tree. Otherwise change nothing and say why."""
+    if args.reference:
+        return args
+    git("fetch", "--quiet", "--no-tags", str(ctx.repo), "+refs/stack/*:refs/stack/*", cwd=work, check=False)
+    stack = git("rev-parse", "-q", "--verify", fork_stack.STACK_REF, cwd=work, check=False).stdout.strip()
+    synced = git("rev-parse", "-q", "--verify", fork_stack.SYNCED_REF, cwd=work, check=False).stdout.strip()
+    if not stack or not synced:
+        return args
+    tree, notes = resolutions.reference_for(work, stack, synced, fork_head, tag_sha)
+    for note in notes:
+        log(f"{tag}: {note}")
+    if not tree:
+        return args
+    resolved = type(args)(**{**vars(args), "reference": tree})
+    return resolved
+
+
 def pending(ctx, tags: list[tuple[str, str]], baseline: str) -> list[tuple[str, str]]:
     floor = tag_key(ctx.channel, baseline)
     out = []
@@ -117,7 +137,7 @@ def process(ctx, args, state: dict, tags, tag: str, tag_sha: str, fork_head: str
             state["blocked"] = None
             save_state(ctx.paths, ctx.channel, state)
             return EX_OK
-        result = integrate_stack(ctx, work, fork_head, tag, tag_sha, args)
+        result = integrate_stack(ctx, work, fork_head, tag, tag_sha, with_recorded_resolutions(ctx, work, tag, tag_sha, fork_head, args))
         log(f"{tag}: {result.kind}; stack: {result.rebase} ({result.rebase_detail})")
         if result.kind == "conflict":
             return block(ctx, state, tag, "conflict", fingerprint, conflict_report(ctx, tag, tag_sha, fork_head, result, "", "stack replay conflict"), False)

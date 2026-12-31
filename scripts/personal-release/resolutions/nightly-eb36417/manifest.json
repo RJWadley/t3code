@@ -1,0 +1,29 @@
+{
+  "description": "refresh of nightly-d520631 for fork main 9399c53b55b and upstream main eb36417db80: only paths whose upstream input moved",
+  "fork_main": "9399c53b55b6c63cdfefbd1b30d4cd58097d3436",
+  "upstream_target": "eb36417db80a26f263c492ae58388008dfc9956d",
+  "merge_base": "f32ac987e9b550beeab647b0427ac2a6af244adf",
+  "conflicts": [
+    {
+      "path": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "ours": "751ff967dc59d604a2f77fbcb7084d03c7ebe112",
+      "base": "9fe37d6c51b2ff7f23f9a49890bbb2af13ecdb16",
+      "theirs": "df86da22e26d24ba30df17cd0fc8fb1999b5133c",
+      "resolved": "808c53151d1df1af02d0c328d8138b0ae38db4e5"
+    },
+    {
+      "path": "apps/server/src/peer/handoff/ThreadHandoff.test.ts",
+      "ours": "1775be184c59955fcad14743dfd91cbfb9a713a3",
+      "base": "6f38840c6dac3dca800b205e706e9d2290ee96bd",
+      "theirs": "89db948873fb508a232d50974cfa298aa19a7bde",
+      "resolved": "84da8c9ace44a300aafcde422b313931f96c5894"
+    },
+    {
+      "path": "apps/server/src/peer/handoff/ThreadHandoff.ts",
+      "ours": "05c68c714e8b361cff214a69aaab764d9b551198",
+      "base": "82fb49a2143999eec54f490bdb7492bddbd6d21e",
+      "theirs": "e2f20cdbe63bba9596395574745a5aed4a1270b2",
+      "resolved": "0d06797f160fc7a655e530972ed4071e279caa1c"
+    }
+  ]
+}

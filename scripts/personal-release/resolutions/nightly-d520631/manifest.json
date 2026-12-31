@@ -1,0 +1,51 @@
+{
+  "fork_main": "8b811299d458373aea0f79df383264dbb0dadf8b",
+  "upstream_target": "d520631ca2158b7ebb624789555403e94ee4cf7d",
+  "merge_base": "f32ac987e9b550beeab647b0427ac2a6af244adf",
+  "reference_commit": "27b994fad8acc0fdd322eae5d59c9ff18e4cb312",
+  "reference_tree": "5501925c720d1a6d77ce593819bb81fc44b2b092",
+  "conflicts": [
+    {
+      "path": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "ours": "751ff967dc59d604a2f77fbcb7084d03c7ebe112",
+      "base": "9fe37d6c51b2ff7f23f9a49890bbb2af13ecdb16",
+      "theirs": "20faaa567493609915c22b48731ceb7c27905e25",
+      "resolved": "a4a761dcb57f920bb528834778d86e81675a527a"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProjectionStore.test.ts",
+      "ours": "2f4115992b14a4c19671079e9d06b701b420c4f7",
+      "base": "860c5e596d4224cddc3050a6a90f3199b2da8128",
+      "theirs": "3d6dc96b79d9d54b4189186a20ea95ad3105312c",
+      "resolved": "3d6dc96b79d9d54b4189186a20ea95ad3105312c"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "ours": "8329d7913fb7c49e22503a39e7fcf443f00e8543",
+      "base": "46b945b76b484b0b6a0df25138e9ccaf90d9e31a",
+      "theirs": "e208e870bdaaa161063bb079eb67b52c8c8b5917",
+      "resolved": "07d7e09c9a0008b355625e78c04ddbc75fdab18e"
+    },
+    {
+      "path": "apps/server/src/peer/handoff/ThreadHandoff.test.ts",
+      "ours": "1775be184c59955fcad14743dfd91cbfb9a713a3",
+      "base": "6f38840c6dac3dca800b205e706e9d2290ee96bd",
+      "theirs": "c3753af4d6b8cd75ed4105c0fe481c4ae0da7811",
+      "resolved": "01b87e9475352d01b566ddcdca37e05dd515251f"
+    },
+    {
+      "path": "apps/server/src/peer/handoff/ThreadHandoff.ts",
+      "ours": "05c68c714e8b361cff214a69aaab764d9b551198",
+      "base": "82fb49a2143999eec54f490bdb7492bddbd6d21e",
+      "theirs": "4bd350677544a911a3f63af168a5bde0f25a9be5",
+      "resolved": "25661d1184411e9c9a760bcbf58027391254cc4b"
+    },
+    {
+      "path": "apps/web/src/components/ChatView.tsx",
+      "ours": "229947d911c009a928c686502e2184e02b0844c2",
+      "base": "b7ec40ac402313518d636e10aba8f1d8742ee2ac",
+      "theirs": "fd9c0276fa7e63c3fc77c8731f3784549ce89b28",
+      "resolved": "68e117b9af155607f8e71b9a971860b52e4fcb79"
+    }
+  ]
+}
