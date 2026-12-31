@@ -184,18 +184,17 @@ describe("updateServers", () => {
           { environmentId: EnvironmentId.make("wsl"), label: "wsl", version: "0.2.103" },
           { environmentId: EnvironmentId.make("mac"), label: "mac", version: "0.2.101" },
         ],
+        reconnecting: [],
       });
     });
 
-    it("never calls an unanswered app current: off, disconnected and silent servers are not checked", () => {
-      const silent = withFeed("silent", undefined);
+    it("never calls an unanswered app current: off and disconnected servers are not checked", () => {
       expect(planPersonalAppUpdate([], "0.2.100")).toEqual({ _tag: "offline" });
       expect(
         planPersonalAppUpdate(
           [
             withFeed("down", "0.2.101", { connected: false }),
             withFeed("off", "0.2.101", { turnedOff: true }),
-            silent,
           ],
           "0.2.100",
         ),
@@ -203,6 +202,128 @@ describe("updateServers", () => {
       expect(planPersonalAppUpdate([withFeed("wsl", "0.2.100")], "0.2.100")).toEqual({
         _tag: "current",
       });
+    });
+
+    it("tries a connected feed server that has not read its feed yet, after those that list a newer app", () => {
+      const silent = withFeed("silent", undefined);
+      const asked = (id: string, version: string | null) => ({
+        environmentId: EnvironmentId.make(id),
+        label: id,
+        version,
+      });
+      // No newer app is advertised anywhere: a server that has not said is never downloaded from.
+      expect(planPersonalAppUpdate([silent], "0.2.100")).toEqual({ _tag: "offline" });
+      expect(
+        planPersonalAppUpdate(
+          [silent, withFeed("wsl", "0.2.100"), withFeed("mac", "0.2.099")],
+          "0.2.100",
+        ),
+      ).toEqual({ _tag: "current" });
+      // The newest server may be unable to serve the app, so the silent one comes after it.
+      expect(planPersonalAppUpdate([silent, withFeed("computer", "0.2.103")], "0.2.100")).toEqual({
+        _tag: "available",
+        sources: [asked("computer", "0.2.103"), asked("silent", null)],
+        reconnecting: [],
+      });
+      // One that may not fetch the newer app is no reason to skip one that has not said yet.
+      expect(
+        planPersonalAppUpdate(
+          [withFeed("viewer", "0.2.103", { canMaintain: false }), silent],
+          "0.2.100",
+        ),
+      ).toEqual({ _tag: "available", sources: [asked("silent", null)], reconnecting: [] });
+      // A silent server is never proof the app is current, nor a reason to doubt one that said so.
+      expect(planPersonalAppUpdate([silent, withFeed("wsl", "0.2.100")], "0.2.100")).toEqual({
+        _tag: "current",
+      });
+      expect(
+        planPersonalAppUpdate(
+          [withFeed("down", "0.2.103", { connected: false }), silent, machine("stock", "2.6.3")],
+          "0.2.100",
+        ),
+      ).toEqual({ _tag: "offline" });
+      // An earlier look in the run found one that could not be asked: the silent one is a source.
+      expect(
+        planPersonalAppUpdate([silent], "0.2.100", new Set([EnvironmentId.make("silent")])),
+      ).toEqual({ _tag: "available", sources: [asked("silent", null)], reconnecting: [] });
+    });
+
+    it("asks a server an earlier look could not reach once it is back, whatever its cached release says", () => {
+      const asked = (id: string, version: string | null) => ({
+        environmentId: EnvironmentId.make(id),
+        label: id,
+        version,
+      });
+      const pending = new Set([EnvironmentId.make("wsl")]);
+      // Back, with the release it had before it restarted: that is no answer about the app now.
+      expect(
+        planPersonalAppUpdate(
+          [withFeed("wsl", "0.2.102"), withFeed("old", "0.2.100")],
+          "0.2.102",
+          pending,
+        ),
+      ).toEqual({ _tag: "available", sources: [asked("wsl", null)], reconnecting: [] });
+      expect(planPersonalAppUpdate([withFeed("wsl", "0.2.105")], "0.2.102", pending)).toEqual({
+        _tag: "available",
+        sources: [asked("wsl", "0.2.105")],
+        reconnecting: [],
+      });
+      // Access is checked on the reconnected session, never taken from before the restart.
+      expect(
+        planPersonalAppUpdate(
+          [withFeed("wsl", "0.2.105", { canMaintain: false })],
+          "0.2.102",
+          pending,
+        ),
+      ).toEqual({ _tag: "offline" });
+      // A server this run did not fail to reach, and that says it is current, stays unasked.
+      expect(
+        planPersonalAppUpdate(
+          [withFeed("mac", "0.2.100"), withFeed("wsl", "0.2.102", { connected: false })],
+          "0.2.102",
+          pending,
+        ),
+      ).toEqual({ _tag: "current" });
+    });
+
+    it("lists known feed servers that are not connected yet, so a run can wait for them", () => {
+      const asked = (id: string, version: string | null) => ({
+        environmentId: EnvironmentId.make(id),
+        label: id,
+        version,
+      });
+      const plan = planPersonalAppUpdate(
+        [
+          withFeed("computer", "0.2.105"),
+          withFeed("wsl", "0.2.105", { connected: false }),
+          withFeed("restarting", undefined, { connected: false }),
+          withFeed("old", "0.2.100", { connected: false }),
+          withFeed("off", "0.2.105", { connected: false, turnedOff: true }),
+          withFeed("viewer", "0.2.105", { connected: false, canMaintain: false }),
+          { ...machine("stock", "2.6.3"), connected: false },
+        ],
+        "0.2.102",
+      );
+      // Cached releases and access dated from before the restart do not rule a server out.
+      expect(plan).toMatchObject({
+        _tag: "available",
+        reconnecting: [
+          asked("wsl", "0.2.105"),
+          asked("restarting", null),
+          asked("old", null),
+          asked("viewer", "0.2.105"),
+        ],
+      });
+      // Not being connected is no reason to fetch, nor to call the app current or newer.
+      expect(
+        planPersonalAppUpdate([withFeed("wsl", "0.2.105", { connected: false })], "0.2.102"),
+      ).toEqual({ _tag: "offline" });
+      expect(
+        planPersonalAppUpdate(
+          [withFeed("computer", "0.2.102"), withFeed("wsl", "0.2.105", { connected: false })],
+          "0.2.102",
+        ),
+      ).toEqual({ _tag: "current" });
     });
 
     it("says so when the only feed server is one this connection may not fetch from", () => {

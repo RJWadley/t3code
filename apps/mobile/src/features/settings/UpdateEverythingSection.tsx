@@ -236,6 +236,7 @@ function appProblems(run: UpdateEverythingRun, gt: Translate): UpdateEverythingP
       return gt`${server}: this connection may not update the app.`;
     }
     if (problem.reason === "download") return gt`${server}: the download did not finish.`;
+    if (problem.reason === "unreachable") return gt`${server} could not be reached.`;
     if (problem.reason !== "refused") return gt`${server}: the update link expired.`;
     const refusal = problem.refusal as { readonly _tag?: string; readonly reason?: string };
     if (refusal._tag === "EnvironmentAuthorizationError") {

@@ -153,8 +153,11 @@ export function serverUpdateLookup(
 export interface PersonalAppUpdateSource {
   readonly environmentId: EnvironmentId;
   readonly label: string;
-  /** The newest release this server's own feed lists. */
-  readonly version: string;
+  /**
+   * The newest release this server's own feed lists, or null when it has not told us yet (it just
+   * restarted). Such a server is still worth asking: the installer checks the real version.
+   */
+  readonly version: string | null;
 }
 
 export type PersonalAppUpdatePlan =
@@ -164,43 +167,71 @@ export type PersonalAppUpdatePlan =
   | { readonly _tag: "current" }
   /** Servers that read the feed list a newer release but this connection may not fetch it. */
   | { readonly _tag: "no-permission"; readonly labels: ReadonlyArray<string> }
-  /** Connected feed servers with a newer app, newest first; each may still refuse to serve it. */
-  | { readonly _tag: "available"; readonly sources: ReadonlyArray<PersonalAppUpdateSource> };
+  /**
+   * Connected feed servers with a newer app, newest first, then those that have not read their feed
+   * yet. Each may still refuse to serve it (the one that advertises the newest app may not be the
+   * one that has the file), so every one is worth trying in turn.
+   */
+  | {
+      readonly _tag: "available";
+      readonly sources: ReadonlyArray<PersonalAppUpdateSource>;
+      /** Known feed servers this connection may fetch from that are not connected right now. */
+      readonly reconnecting: ReadonlyArray<PersonalAppUpdateSource>;
+    };
 
 /**
- * Which servers the personal Android app can be fetched from. Only a connected personal-fork server
- * that has read its own release feed can say what is newest, so a server that is off or silent
- * is left out as in `findServerUpdates`: its answer is unknown, never "up to date".
+ * Which servers the personal Android app can be fetched from. Servers that have not read their feed
+ * are asked only once a newer app is known, and never prove the app current. `pending` servers
+ * (not reachable earlier in this run) are asked once back, whatever their stale cached release says.
  */
 export function planPersonalAppUpdate(
   machines: ReadonlyArray<UpdatableMachine>,
   appVersion: string,
+  pending: ReadonlySet<EnvironmentId> = new Set(),
 ): PersonalAppUpdatePlan {
   const sources: PersonalAppUpdateSource[] = [];
+  const retry: PersonalAppUpdateSource[] = [];
+  const unread: PersonalAppUpdateSource[] = [];
+  const reconnecting: PersonalAppUpdateSource[] = [];
   const denied: string[] = [];
   let answered = false;
   for (const machine of machines) {
     const config = machine.serverConfig;
-    const latest = config?.latestRelease?.version;
     if (
-      !machine.connected ||
       machine.turnedOff === true ||
       config === null ||
-      latest === undefined ||
       !isPersonalReleaseVersion(config.environment.serverVersion)
     ) {
       continue;
     }
+    const { environmentId, label } = machine;
+    const latest = config.latestRelease?.version;
+    const newer = latest !== undefined && compareSemverVersions(latest, appVersion) > 0;
+    const source = { environmentId, label, version: newer ? latest : null };
+    if (!machine.connected) {
+      // Probably restarting, as a server updated by this run is. Its cached release and access
+      // are from before, so neither rules it out of the wait; both are checked once it is back.
+      reconnecting.push(source);
+      continue;
+    }
+    if (pending.has(environmentId)) {
+      if (machine.canMaintain) retry.push(source);
+      continue;
+    }
+    if (latest === undefined) {
+      if (machine.canMaintain) unread.push(source);
+      continue;
+    }
     answered = true;
-    if (compareSemverVersions(latest, appVersion) <= 0) continue;
-    if (!machine.canMaintain) denied.push(machine.label);
-    else
-      sources.push({ environmentId: machine.environmentId, label: machine.label, version: latest });
+    if (!newer) continue;
+    if (!machine.canMaintain) denied.push(label);
+    else sources.push(source);
   }
-  if (sources.length > 0) {
-    sources.sort((a, b) => compareSemverVersions(b.version, a.version));
-    return { _tag: "available", sources };
-  }
+  sources.sort((a, b) => compareSemverVersions(b.version ?? "", a.version ?? ""));
+  // Servers that have not said are asked only when a newer app is known to exist in this run.
+  const newerKnown = sources.length > 0 || denied.length > 0 || pending.size > 0;
+  const all = [...sources, ...retry, ...(newerKnown ? unread : [])];
+  if (all.length > 0) return { _tag: "available", sources: all, reconnecting };
   if (denied.length > 0) return { _tag: "no-permission", labels: denied };
   return answered ? { _tag: "current" } : { _tag: "offline" };
 }
