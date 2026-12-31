@@ -56,7 +56,8 @@ export function parseVersions(text, latest) {
     if (!match || Number(match[1]) <= previous) throw new Error("Invalid versions index");
     previous = Number(match[1]);
   }
-  if (versions[versions.length - 1] !== latest) throw new Error("Versions index does not end with the signed version");
+  if (versions[versions.length - 1] !== latest)
+    throw new Error("Versions index does not end with the signed version");
   return versions;
 }
 
@@ -67,14 +68,17 @@ function checkedFiles(dir, names, publicKeyBase64) {
   const hashes = parseManifest(manifest.toString("utf8"));
   const indexed = NodeFS.existsSync(NodePath.join(dir, "versions.txt"));
   // An index beside the source counts only if the signature covers it.
-  if (indexed && !hashes.has("versions.txt")) throw new Error("versions.txt is not covered by the signed manifest");
+  if (indexed && !hashes.has("versions.txt"))
+    throw new Error("versions.txt is not covered by the signed manifest");
   for (const name of indexed ? [...names, "versions.txt"] : names) {
     if (sha256(NodeFS.readFileSync(NodePath.join(dir, name))) !== hashes.get(name)) {
       throw new Error(`${name} does not match the signed manifest`);
     }
   }
   const source = parseSource(NodeFS.readFileSync(NodePath.join(dir, "source.txt"), "utf8"));
-  const versions = indexed ? parseVersions(NodeFS.readFileSync(NodePath.join(dir, "versions.txt"), "utf8"), source.version) : [];
+  const versions = indexed
+    ? parseVersions(NodeFS.readFileSync(NodePath.join(dir, "versions.txt"), "utf8"), source.version)
+    : [];
   return { ...source, versions };
 }
 
