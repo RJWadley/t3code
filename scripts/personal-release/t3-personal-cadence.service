@@ -15,4 +15,5 @@ Environment=GIT_TERMINAL_PROMPT=0
 # tick, failed or not, delivers whatever was held.
 Environment=T3_FORK_SYNC_REPORT_CMD=%h/Projects/t3code-personal/scripts/personal-release/report-to-lead.sh
 Environment=T3_FORK_SYNC_REPORT_THREAD=thread:import:0c4b4354d9fc562feaa8f26b77ab8fb9
+ExecStopPost=-/bin/bash %h/Projects/t3code-personal/scripts/personal-release/lift-first-tick-cap.sh
 ExecStopPost=-/bin/bash %h/Projects/t3code-personal/scripts/personal-release/report-to-lead.sh --flush
