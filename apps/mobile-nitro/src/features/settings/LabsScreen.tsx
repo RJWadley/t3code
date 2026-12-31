@@ -38,7 +38,7 @@ interface LabsEnvironment {
 type MachineBetaSetting =
   | "deleteOldToolCalls"
   | "threadGroupsEnabled"
-  | "captainModeEnabled"
+  | "leadsEnabled"
   | "backgroundCompactionEnabled";
 
 const updateSettings = (environmentId: EnvironmentId, patch: ServerSettingsPatch) =>
@@ -72,8 +72,8 @@ export function LabsScreen() {
   const threadGroups = environments.filter(
     (entry) => entry.config.environment.capabilities.threadGroups,
   );
-  const captainMode = environments.filter(
-    (entry) => entry.config.environment.capabilities.captainMode === true,
+  const leads = environments.filter(
+    (entry) => entry.config.environment.capabilities.leads === true,
   );
   const oldToolCalls = environments.filter(
     (entry) => entry.config.environment.capabilities.deleteOldToolCalls === true,
@@ -98,22 +98,14 @@ export function LabsScreen() {
           ))}
         </GroupedSection>
       )}
-      {captainMode.length === 0 ? null : (
+      {leads.length === 0 ? null : (
         <GroupedSection
-          key="captain-mode"
-          title={m(msg`Beta: ${{ feature: m(msg("Captain mode")) }}`)}
-          footer={m(
-            msg(
-              "A captain runs other threads for you and messages you only when it matters. Type /captain in a thread, or long-press one and choose Make captain.",
-            ),
-          )}
+          key="lead-mode"
+          title={m(msg`Beta: ${{ feature: m(msg("T3 Leads")) }}`)}
+          footer={m(msg("Let one thread run your other threads for you."))}
         >
-          {captainMode.map((entry) => (
-            <MachineBetaRow
-              key={entry.environmentId}
-              environment={entry}
-              setting="captainModeEnabled"
-            />
+          {leads.map((entry) => (
+            <MachineBetaRow key={entry.environmentId} environment={entry} setting="leadsEnabled" />
           ))}
         </GroupedSection>
       )}

@@ -585,12 +585,12 @@ const SETTINGS_ROWS = [
     ],
   },
   {
-    id: "captain-mode",
-    title: msg("Captain mode"),
+    id: "lead-mode",
+    title: msg("T3 Leads"),
     to: "/settings/labs",
     scope: "environment-defaults",
     searchTerms: [
-      msg("beta captain coordinator orchestrator manager agents delegate threads message user"),
+      msg("beta lead coordinator orchestrator manager agents delegate threads message user"),
     ],
   },
   {

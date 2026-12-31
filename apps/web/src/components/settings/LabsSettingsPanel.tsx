@@ -34,7 +34,7 @@ export function LabsSettingsPanel() {
   return (
     <SettingsPageContainer banner={<LabsNotice />}>
       <SettingsSection {...subsection("beta")}>
-        <CaptainModeRow />
+        <LeadModeRow />
         <ThreadGroupsRow />
         <BroadcastModeRow />
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
@@ -126,7 +126,7 @@ function ThreadGroupsRow() {
   );
 }
 
-function CaptainModeRow() {
+function LeadModeRow() {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -134,15 +134,15 @@ function CaptainModeRow() {
   return (
     <SettingsRow
       serverScoped
-      {...searchableSetting("captain-mode")}
-      settingKeys={["captainModeEnabled"]}
-      description={gt`A captain runs other threads for you and messages you only when it matters. Type /captain in a thread, or right-click one and choose Make captain.`}
+      {...searchableSetting("lead-mode")}
+      settingKeys={["leadsEnabled"]}
+      description={gt`Let one thread run your other threads for you.`}
       control={
         <ScopedSwitch
-          settingKeys={["captainModeEnabled"]}
-          checked={settings.captainModeEnabled}
-          onCheckedChange={(checked) => updateSettings({ captainModeEnabled: Boolean(checked) })}
-          aria-label={gt`Captain mode`}
+          settingKeys={["leadsEnabled"]}
+          checked={settings.leadsEnabled}
+          onCheckedChange={(checked) => updateSettings({ leadsEnabled: Boolean(checked) })}
+          aria-label={gt`T3 Leads`}
         />
       }
     />

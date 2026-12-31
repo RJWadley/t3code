@@ -107,7 +107,7 @@ T3CODE_AUTO_MOVE_ENVIRONMENT_IDS=<id of another machine>,<id of a third machine>
   threads. Find ids in Settings → Environments or with `t3_environment_links`. Never infer them from labels.
 - **A link must already exist** from that server to each listed machine, answer now, and not be
   read-only. Without one, the request is the usual card, as it is for any machine not listed.
-- **Some threads always keep the card:** a captain, a delegated task, a workflow step, and a thread with
+- **Some threads always keep the card:** a lead, a delegated task, a workflow step, and a thread with
   background work or delegated children, since a move does not carry those along live.
 - **Access never grows.** A thread arrives in the lower of its own mode and the link's. Over a link below
   full access it stays fenced until you adopt it on the other machine.
@@ -117,7 +117,7 @@ T3CODE_AUTO_MOVE_ENVIRONMENT_IDS=<id of another machine>,<id of a third machine>
 
 ## Agent-requested compaction
 
-Context reminders point agents, captains included, to `t3_thread_compact`. `keep_working` compacts once the turn ends and then sends one follow-up notice that resumes the unfinished work from the summary; `after_turn` compacts and stops. Nothing is sent while the turn runs, so a final answer is never interrupted.
+Context reminders point agents, leads included, to `t3_thread_compact`. `keep_working` compacts once the turn ends and then sends one follow-up notice that resumes the unfinished work from the summary; `after_turn` compacts and stops. Nothing is sent while the turn runs, so a final answer is never interrupted.
 
 A request is dropped, never retried, when the turn does not complete, newer or queued work exists, a question or approval is open, the provider session changed, or the context was compacted meanwhile. The follow-up is sent only after the compaction completes, so a failed compaction resumes nothing. Requests live in memory and a server restart forgets them. Codex, Claude and Antigravity are supported; a turn that a compaction restarted cannot ask for `keep_working` again.
 

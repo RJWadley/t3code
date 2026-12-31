@@ -103,11 +103,11 @@ export function SettingsLabsRouteScreen() {
           description={gt`Group related threads together by long-pressing any thread.`}
         />
         <MachineBetaSection
-          title={gt`Captain mode`}
+          title={gt`T3 Leads`}
           icon="square.stack.3d.up"
-          capability="captainMode"
-          setting="captainModeEnabled"
-          description={gt`A captain runs other threads for you and messages you only when it matters. Type /captain in a thread, or long-press one and choose Make captain.`}
+          capability="leads"
+          setting="leadsEnabled"
+          description={gt`Let one thread run your other threads for you.`}
         />
         <MachineBetaSection
           title={gt`Delete old tool calls`}
@@ -388,7 +388,7 @@ export function NewThreadSettingsSection() {
 type MachineBetaSetting =
   | "deleteOldToolCalls"
   | "threadGroupsEnabled"
-  | "captainModeEnabled"
+  | "leadsEnabled"
   | "backgroundCompactionEnabled";
 
 /** One switch per connected machine that offers the beta, since each machine's own setting decides. */
@@ -401,7 +401,7 @@ function MachineBetaSection({
 }: {
   readonly title: string;
   readonly icon: ComponentProps<typeof SettingsSwitchRow>["icon"];
-  readonly capability?: "deleteOldToolCalls" | "threadGroups" | "captainMode";
+  readonly capability?: "deleteOldToolCalls" | "threadGroups" | "leads";
   readonly setting: MachineBetaSetting;
   readonly description: string;
 }) {

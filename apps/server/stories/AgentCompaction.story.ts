@@ -255,10 +255,10 @@ describe("Spec: Agent-requested compaction", () => {
     ),
   );
 
-  it.effect("compacts and resumes a captain's own thread like any agent's", () => {
-    const captainStory = Story.make({
-      name: "agent-compaction-captain",
-      settings: { captainModeEnabled: true },
+  it.effect("compacts and resumes a lead's own thread like any agent's", () => {
+    const leadStory = Story.make({
+      name: "agent-compaction-lead",
+      settings: { leadsEnabled: true },
       serverWorkers: [
         AgentCompaction.make.pipe(
           Effect.tap((service) =>
@@ -269,33 +269,31 @@ describe("Spec: Agent-requested compaction", () => {
         ),
       ],
     });
-    const captain = Thread.ref("captain");
-    return captainStory(
-      Story.runningTurn(captain, "ship the release"),
-      Story.emit(Provider.turnCompleted(captain)),
-      Story.when(Thread.captain(captain, true)),
-      Story.call(Provider.unloadThread, { threadId: captain }),
+    const lead = Thread.ref("lead");
+    return leadStory(
+      Story.runningTurn(lead, "ship the release"),
+      Story.emit(Provider.turnCompleted(lead)),
+      Story.when(Thread.lead(lead, true)),
+      Story.call(Provider.unloadThread, { threadId: lead }),
       Story.succeed(Provider.unloadThread),
-      Story.when(Thread.queue(captain, "take over the release")),
-      Story.turnStarts(captain, /^take over the release\n/),
+      Story.when(Thread.queue(lead, "take over the release")),
+      Story.turnStarts(lead, /^take over the release\n/),
       Story.run(
         "t3_thread_compact keep_working",
-        Effect.suspend(() =>
-          compaction.request({ threadId: captain, action: "keep_working" }),
-        ).pipe(
+        Effect.suspend(() => compaction.request({ threadId: lead, action: "keep_working" })).pipe(
           Effect.tap((result) => Effect.sync(() => assert.strictEqual(result.type, "scheduled"))),
           Effect.orDie,
         ),
       ),
-      Story.emit(Provider.turnCompleted(captain)),
-      Story.call(Provider.compactThread, { threadId: captain, text: "/compact" }),
+      Story.emit(Provider.turnCompleted(lead)),
+      Story.call(Provider.compactThread, { threadId: lead, text: "/compact" }),
       Story.succeed(Provider.compactThread),
-      Story.emit(Provider.turnRunning(captain)),
-      Story.emit(Provider.turnCompleted(captain)),
-      Story.turnStarts(captain, /Resume the unfinished task/),
-      Story.emit(Provider.turnCompleted(captain)),
+      Story.emit(Provider.turnRunning(lead)),
+      Story.emit(Provider.turnCompleted(lead)),
+      Story.turnStarts(lead, /Resume the unfinished task/),
+      Story.emit(Provider.turnCompleted(lead)),
       Story.advance("1 hour"),
-      Story.runs(captain, ["completed", "completed", "completed", "completed"]),
+      Story.runs(lead, ["completed", "completed", "completed", "completed"]),
     );
   });
 
