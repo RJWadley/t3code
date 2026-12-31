@@ -19,13 +19,60 @@ It writes the Linux server, the Windows server, the Windows app zip, the install
 - **WSL interop:** Windows `.exe` files must run from WSL. The script checks this first and falls back to the newest live `/run/WSL/*_interop` socket.
 - **Staging path:** the build stages under `/tmp/t3-personal-stage`. A path segment that starts with a dot makes electron-builder pack no native files into `server.asar`, so the script refuses such a path.
 
-Run `bash scripts/personal-release/install-timers.sh` to schedule the build for 03:30 local time and the Mac transfer every 15 minutes. Inspect the jobs with `journalctl --user -u t3-personal-nightly -u t3-personal-pull-mac`. To run the nightly job now, use `systemctl --user start t3-personal-nightly`.
+Builds are started by the per-nightly cadence below, not by hand. `bash scripts/personal-release/install-timers.sh` schedules the Mac transfer every 15 minutes, and also the old daily 03:30 nightly unless `~/.local/share/t3-personal/cadence-owns-builds` exists, in which case it leaves the nightly out. Inspect the jobs with `journalctl --user -u t3-personal-cadence -u t3-personal-pull-mac`.
 
-The nightly job checks fork main and the latest upstream nightly in a temporary clone. It skips unchanged revisions. The fork takes upstream with ordinary merge commits (no force push), so the job merges the newest nightly tag into its clone only when fork main does not already contain it. A merge conflict or failed build leaves the previous build available and sends no alert. Fix it by merging the upstream nightly into fork main yourself, resolving conflicts in that merge, and pushing a fast-forward before the next run. The source description and binary patch let the Mac reproduce the same Git tree. Each release uses a new 0.2.N version and Android version code 1000 + N.
+`nightly.sh` is the build step the cadence calls. Given a candidate commit and an exact upstream tag it builds the PC and Android releases in a temporary clone, signs them and publishes them to the private feed. It skips a source the feed already holds (same fork commit, upstream commit and tree). Each release gets a new 0.2.N version and Android version code 1000 + N, and a signed `source.txt` plus `rebase.patch` that let the Mac reproduce the same Git tree. With the marker above present, a bare `nightly.sh` exits without building.
+
+## Per-nightly cadence
+
+Every published upstream nightly gets its own fork release, rebased onto that exact nightly, with release notes that name it. `t3-personal-cadence.timer` runs every 10 minutes (a tick with nothing new is two `ls-remote` calls), and each tick runs `fork_sync.py run --channel nightly --stack --each --build` from `~/Projects/t3code-personal`. Landing a change in that checkout therefore changes what the next tick runs.
+
+- **What a tick does:** it takes every nightly published since the baseline (the newest nightly fork main already contains), oldest first, at most three per tick. For each it advances the local patch stack onto that exact tag, follows the tracked Captain PR, runs the gate (`gate.sh`: frozen install and `vp run check:changed` against the tag), keeps the result as the local ref `refs/stack/candidates/<tag>`, and hands it to `nightly.sh`.
+- **Order:** it stops at the first tag that cannot finish, because order is the point. A conflict or failed gate is reported once and waits for a change. A failed build is retried on later ticks with a growing delay (15 minutes, 30, 1 hour, up to 6 hours).
+- **It never** pushes, moves main or touches a running service. It writes local refs, its state, and what `nightly.sh` publishes to the private feed.
+- **State** is written after every step, so a killed tick resumes with the kept candidate and never integrates or builds a tag twice. It lives in `~/.local/share/t3-personal/fork-sync/nightly.json`, the published versions in `releases.json`, and reports in `fork-sync/reports/`.
+- **Look without changing anything:** `python3 scripts/personal-release/fork_sync.py status --channel nightly`, or the same `run` command with `--dry-run`, which prints the baseline and the pending tags. `bash scripts/personal-release/pull-mac.sh --status` shows the Mac side.
+- **Fixing a conflict:** merge that nightly tag into fork main yourself, resolve the conflicts in the merge, and push a fast-forward. The next tick sees the tag in main, rebuilds the stack from main on it, and carries on with your resolution.
+- **Captain PR:** the cadence ports only the commits the PR added since the previous release. A conflict, a file outside the allowed scope or a failing gate leaves those commits out of that release, reports once, and never holds back the upstream release. Exclusions are in `tracked-prs.json`.
+
+### Reports to the Improvement Lead
+
+The cadence reports to the Improvement Lead thread (`T3_FORK_SYNC_REPORT_THREAD` in the unit) when a nightly is blocked by a conflict or a failed gate, when a build fails (the first attempt and every third), when a release is built (once per release, naming the tag, version and exact source), and when the first-tick cap lifts. Nothing goes to a phone.
+
+`report-to-lead.sh` queues each report in `fork-sync/reports/unsent/` first and removes it only after `t3 thread send` accepted it, oldest first. It waits while the thread has an open question or approval, because a message would be taken as its answer, and the unit runs a flush after every tick, failed or not, so a held report goes out as soon as the thread is free. A message to an idle or settled thread starts a new run, so reports wake it. If a queue stays full, the thread has been waiting on an answer: the report files are also kept in `fork-sync/reports/`.
+
+### Supervised first build
+
+The cadence was started with a drop-in, `~/.config/systemd/user/t3-personal-cadence.service.d/first-tick.conf`, that limits a tick to one nightly. `lift-first-tick-cap.sh` runs after every tick and removes the drop-in, reloads systemd and reports it once, as soon as the state records a release as built. That needs the build to have pinned exactly its candidate. Until then the cap stays, and a failed reload puts it back and tries again next tick.
+
+### One trigger only
+
+- `t3-personal-nightly.timer` is disabled, and `cadence-owns-builds` makes a bare `nightly.sh` exit without building. The marker is also what keeps `install-timers.sh` from scheduling the old nightly again.
+- The GitHub `Personal release` workflow is disabled (`gh workflow disable personal-release.yml`), and the `PERSONAL_AUTO_RELEASE` repository variable stays unset as a second guard, so a scheduled GitHub run cannot publish. CI numbers releases `0.2.$run_number` and the local pipeline numbers from the feed, so both must never publish. A push to main still starts ordinary CI runs, which build nothing for the feed.
+- Nothing else starts `sync-upstream.sh`. Do not start `t3-personal-cadence` or `t3-personal-nightly` by hand to force a release.
+
+### Rollback
+
+```
+systemctl --user disable --now t3-personal-cadence.timer
+rm -f ~/.local/share/t3-personal/cadence-owns-builds
+rm -rf ~/.config/systemd/user/t3-personal-cadence.service.d ~/.config/systemd/user/t3-personal-cadence.{service,timer}
+systemctl --user daemon-reload
+systemctl --user enable --now t3-personal-nightly.timer
+```
+
+State is additive and published versions stay, since the feed refuses rollbacks by design. The same commands are saved in `~/.local/share/t3-personal/cadence-rollback.txt`.
 
 ## Mac
 
-On the Mac, set the same feed URL in the environment and run `bash scripts/personal-release/mac/launchagent.sh install`. The agent verifies signed source metadata and builds locally. WSL retrieves completed artifacts over SSH using the host alias `robbie`, checks their hashes and signs a separate feed under `mac/`. A sleeping Mac can catch up later.
+On the Mac, set the same feed URL in the environment and run `bash scripts/personal-release/mac/launchagent.sh install`. The agent verifies signed source metadata and builds locally. WSL retrieves completed artifacts over SSH using the host alias `robbie`, checks their hashes and signs a separate feed under `mac/`. The agent runs installed copies of `t3-local-fallback.sh` and `verify_release.mjs` in `~/t3-fork/local-fallback/bin/`, so a change in the repository reaches the Mac only when someone runs `launchagent.sh install` there again.
+
+Every release is built and delivered in order, including ones published while the Mac was asleep:
+
+- **Signed index:** each release's signed payload carries `versions.txt`, every version the feed holds up to and including it. A feed without an index behaves as before, and an older Mac script ignores it.
+- **Mac build:** each run builds every listed version above its newest staged one, oldest first, at most `T3_FALLBACK_MAX_PER_RUN` (default 3), each verified on its own. A failed version holds the later ones back until its retry, every 6 hours. A version that can never build on the Mac goes, one `0.2.N` per line, in `~/t3-fork/local-fallback/skip-versions`. The first run on a fresh Mac builds only the latest. While the Mac is on battery below 50% no build starts.
+- **WSL delivery:** `pull-mac.sh` publishes finished Mac builds oldest first, waits for an unbuilt release rather than overtaking it, and never publishes a version older than the newest published. It bypasses only a release the Mac provably skipped.
+- **Failure alerts:** `mac_alerts.py` runs at the start of each `pull-mac.sh` tick (`T3_MAC_ALERTS=0` turns it off). It tells the Improvement Lead thread once per incident when a Mac build failed or a release has waited more than 6 hours for its Mac build, reminds at most daily, and sends one note when it recovers. An unreachable Mac is not a failure, a version in `skip-versions` is silent, and an alert is held, not sent, while the thread has an open question. State is in `~/.local/share/t3-personal/mac-alerts.json`.
 
 ## Clients
 
