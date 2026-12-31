@@ -1,0 +1,23 @@
+{
+  "description": "nightly 7085 (5a1954c53dd) on the stack of the 7071 candidate: upstream's TurnItemPositionStore positionInput refactor and its move of the milestones start into serverRuntimeStartup meet the fork's lead-role placement and LeadReplyReactor; both kept.",
+  "fork_main": "a9d8ecaf2b3",
+  "upstream_target": "5a1954c53ddeef6918a20f1e4c3a48522a67157d",
+  "merge_base": "d2e6487045597eac7601be7837503b8e280b368d",
+  "conflicts": [
+    {
+      "path": "apps/server/src/orchestration-v2/TurnItemPositionStore.ts",
+      "ours": "c3883cc9e420b0709ac77060f185599c567db113",
+      "base": "d72568322e416adbd520f3cf8019d56365afe30b",
+      "theirs": "e79663b516a57013c71aaee3c046be0bc327c7dc",
+      "resolved": "aa3c3c4dac6c35935c817c236b313923380b44c1"
+    },
+    {
+      "path": "apps/server/src/server.ts",
+      "ours": "9c9730b0e788d9f6248170f340dfc091af803175",
+      "base": "8da3623b73edaf52e82279b6b3ed9631843f84a4",
+      "theirs": "f295df4306623fb5bd8f98ccd45b4ef3cd341317",
+      "resolved": "95c4a2e66707d886133dfffa67a195d40498b296"
+    }
+  ],
+  "adaptations": []
+}
