@@ -48,14 +48,38 @@ def root() -> Path:
     return Path(os.environ["HOME"]) / ".local/share/t3-personal"
 
 
+# Run as `sh -s` on the Mac: its login shell is zsh, where a glob with no match (no `failed-*` file, the normal case) aborts the
+# whole script, which then looked like an unreachable Mac. Under sh an unmatched glob stays literal and `[ -e ]` skips it.
 REMOTE = r"""
-S=$HOME/t3-fork/local-fallback
+S="$HOME/t3-fork/local-fallback"
 echo OK
-for f in $S/failed-*; do [ -e "$f" ] || continue; v=${f##*/failed-}; echo "FAILED $v $(stat -f %m "$f")"; tail -n 8 "$S/build-$v.log" 2>/dev/null | sed "s/^/LOG $v /"; done
-[ -f $S/skip-versions ] && sed "s/^/SKIP /" $S/skip-versions
-for d in $HOME/t3-fork/local-releases/0.2.*; do [ -s "$d/SHA256SUMS" ] && echo "BUILT ${d##*/}"; done
+for f in "$S"/failed-*; do
+  [ -e "$f" ] || continue
+  v=${f##*/failed-}
+  echo "FAILED $v $(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")"
+  tail -n 8 "$S/build-$v.log" 2>/dev/null | sed "s/^/LOG $v /"
+done
+if [ -f "$S/skip-versions" ]; then sed "s/^/SKIP /" "$S/skip-versions"; fi
+for d in "$HOME"/t3-fork/local-releases/0.2.*; do
+  [ -s "$d/SHA256SUMS" ] && echo "BUILT ${d##*/}"
+done
+pid=$(cat "$S/lock/pid" 2>/dev/null)
+if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+  v=$(ls -t "$S"/build-*.log 2>/dev/null | head -n 1); v=${v##*/build-}; v=${v%.log}
+  echo "BUILDING ${v:-unknown} $(ps -o etime= -p "$pid" 2>/dev/null | tr -d ' ')"
+fi
 exit 0
 """
+
+
+def elapsed_seconds(etime: str) -> int:
+    """ps's `[[dd-]hh:]mm:ss`."""
+    days, _, clock = etime.rpartition("-")
+    parts = [int(p) for p in clock.split(":")]
+    seconds = 0
+    for part in parts:
+        seconds = seconds * 60 + part
+    return seconds + (int(days) * 86400 if days else 0)
 
 
 def number(version: str) -> int:
@@ -64,10 +88,11 @@ def number(version: str) -> int:
 
 def ask_mac() -> dict | None:
     """The Mac's view, or None when it cannot be reached (which is not, by itself, a failure)."""
-    proc = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", "robbie", REMOTE], text=True, capture_output=True)
-    if proc.returncode != 0 or not proc.stdout.startswith("OK"):
+    proc = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", "robbie", "sh", "-s"], input=REMOTE, text=True, capture_output=True)
+    # Reached means the script answered, whatever its exit status; an unreachable Mac never prints OK.
+    if not proc.stdout.startswith("OK"):
         return None
-    view = {"failed": {}, "log": {}, "skip": set(), "built": set()}
+    view = {"failed": {}, "log": {}, "skip": set(), "built": set(), "building": None}
     for line in proc.stdout.splitlines()[1:]:
         kind, _, rest = line.partition(" ")
         if kind == "FAILED":
@@ -80,6 +105,12 @@ def ask_mac() -> dict | None:
             view["skip"].add(rest.strip())
         elif kind == "BUILT":
             view["built"].add(rest.strip())
+        elif kind == "BUILDING":
+            version, _, etime = rest.partition(" ")
+            try:
+                view["building"] = {"version": version, "seconds": elapsed_seconds(etime.strip())}
+            except ValueError:
+                view["building"] = {"version": version, "seconds": 0}
     return view
 
 
@@ -109,7 +140,13 @@ def incidents(view: dict | None, pending: dict[str, float], now: float, stall_ho
             found[f"failed:{version}"] = (f"Mac build of {version} failed (the builder retries every 6 hours and later Mac releases wait for it).\n"
                                            f"Log: ~/t3-fork/local-fallback/build-{version}.log on the Mac." + (f"\nLast lines:\n{tail}" if tail else "")
                                            + f"\nIf it can never build, list it in ~/t3-fork/local-fallback/skip-versions.")
+    building = view["building"] if view else None
+    if building and building["seconds"] / 3600 >= stall_hours:  # a build that has run this long is hung, not progress
+        found[f"stalled:{building['version']}"] = (f"The Mac's build of {building['version']} has been running for {building['seconds'] / 3600:.0f}h "
+                                                    "and has not finished: it may be hung. PC and Android are published; the Mac feed waits.")
     for version, published in pending.items():
+        if building:  # the Mac is working through its queue: waiting behind a live build is not a stall
+            break
         waited = (now - published) / 3600
         built = view and version in view["built"]
         if built or waited < stall_hours or (view and f"failed:{version}" in found) or (view and version in view["skip"]):
