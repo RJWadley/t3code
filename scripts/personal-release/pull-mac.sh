@@ -49,6 +49,12 @@ next_publishable() {
   return 0
 }
 
+# Tell the Improvement Lead thread about a Mac build that failed or has waited too long (deduplicated; see mac_alerts.py). It is best
+# effort and must never hold up a release; T3_MAC_ALERTS=0 turns it off.
+if [[ "${1:-}" != --drain && "${1:-}" != --status && "${T3_MAC_ALERTS:-1}" != 0 ]]; then
+  python3 -B "$(dirname "$(readlink -f "$0")")/mac_alerts.py" check || true
+fi
+
 if [[ "${1:-}" == --status ]]; then
   echo "published mac version: 0.2.$(published_mac)"
   echo "pending: $(pending | sed 's/^/0.2./' | tr '\n' ' ')"
