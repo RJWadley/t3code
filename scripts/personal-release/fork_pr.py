@@ -6,16 +6,34 @@
     fork_pr.py record --pr 67294 --head <sha> [--commit <sha> ...] [--stack-subject '<subject>']   note by hand what was ported
     fork_pr.py trailers --pr 67294 --head <sha> [--commit <sha> ...]  the trailer block a port commit carries
 
-This tool only SELECTS the source for a port; it never makes one and never publishes. Someone (or another
-tool) cuts the port commit and gives it the trailers below; the stack then carries it as a regular feature
-commit (`fork_sync.py run --stack --port OLD=NEW`).
+`plan` and `track` only SELECT the source for a port; they never port or publish. The port itself happens inside a
+stack sync: `fork_sync.py run --stack --track-pr N --pr-port` applies a clean incremental plan on top of the advanced
+stack (one stack commit per PR commit, keeping author, date and message, plus the trailers), so the candidate and its
+gate really contain the PR's new commits. Without --pr-port the plan is only reported. Nothing about the PR moves the
+ledger or the stack unless the whole sync succeeded; a conflict, a scope change or a failed gate leaves the PR's commits
+out and the upstream sync goes ahead without them.
 
 What is already ported is read, in this order of trust, from
   1. trailers on commits of the local stack:  Upstream-PR: <slug>#<n>, Upstream-PR-Head: <sha>,
      Upstream-PR-Commit: <sha> (one per PR commit the port contains);
-  2. the local ledger written by `record` (state dir, pr-<n>.json);
-  3. nothing: then, if the stack already holds commits that touch files only the PR adds, the plan stops
-     for review (a legacy port without trailers) unless --seed-from names that stack commit.
+  2. legacy ports named in tracked-prs.json (made before trailers): the claimed source head is VERIFIED against the
+     port's contents, never trusted;
+  3. the local ledger written by `record` (state dir, pr-<n>.json);
+  4. nothing: then, if the stack already holds commits that touch files only the PR adds, the plan stops
+     for review (an unrecorded legacy port) unless --seed-from names that stack commit.
+
+Which PR commit a legacy port was cut from is decided by LINE PRESENCE, not file equality: for every PR commit, how many
+of its own added lines the port contains. Commits up to the snapshot are present (or had their lines taken back out by
+a later included commit); later ones are absent. A claim the data contradicts is refused, with the evidence.
+
+tracked-prs.json (checked into git beside this tool) holds what the fork does differently on purpose, each entry with a
+written reason: `exclude_commits` (a whole PR commit the fork leaves out, matched by id or patch id so a rebase does not
+revive it), `exclude_paths` (parts of a commit: the rest is ported), `legacy_ports`, `adaptations` (fork choices inside
+the port, acknowledged) and `accept_upstream_paths` (paths where upstream's merged version may replace the fork's).
+
+When upstream merges the PR the plan is `drop`: BOTH the legacy port and every incremental port are retired
+(`--port OLD=drop`), but only if nothing the fork adapted would be lost: another stack commit touching the PR's files, or
+a path upstream's merge conflicts with where the fork's version differs, stops for review until acknowledged in the config.
 
 Plan actions (exit 0): noop (already ported, or nothing but merges and duplicates new), port-full,
 port-incremental (exactly the PR commits not yet ported, duplicates and upstream-adopted ones skipped),
@@ -31,6 +49,7 @@ the interval elapsed. Interval: --min-interval, else T3_FORK_SYNC_PR_INTERVAL, e
 from __future__ import annotations
 
 import argparse
+import collections
 import fnmatch
 import hashlib
 import json
@@ -49,9 +68,13 @@ import fork_sync
 from fork_sync import EX_BLOCKED, EX_ERROR, EX_OK, EX_USAGE, SyncError, git, now, retry
 
 LEDGER_VERSION = 1
+CONFIG_NAME = "tracked-prs.json"
 DEFAULT_INTERVAL = 3600
 TRAILER_PR, TRAILER_HEAD, TRAILER_COMMIT = "Upstream-PR", "Upstream-PR-Head", "Upstream-PR-Commit"
 SHA = re.compile(r"^[0-9a-f]{40}$")
+MIN_INCLUDE_LINES = 8  # a PR commit needs this many meaningful added lines before its presence proves it was ported
+MIN_EXCLUDE_LINES = 3  # and this many before its absence proves it was not
+PORT_INCLUDED, PORT_ABSENT = 0.9, 0.15  # present enough to prove inclusion / so little of it that it is plainly not there
 
 
 # --- Inputs ------------------------------------------------------------------------------------
@@ -91,6 +114,75 @@ def remote_pr_head(upstream: str, number: int) -> str:
     if not SHA.match(sha):
         raise SyncError(EX_ERROR, f"{upstream} has no refs/pull/{number}/head")
     return sha
+
+
+# --- Tracked configuration ---------------------------------------------------------------------
+
+
+@dataclass
+class TrackedConfig:
+    """What the fork deliberately does differently for one PR. Checked into git beside the tools, so every
+    exclusion carries its reason where a reviewer can read it."""
+
+    legacy_ports: list[dict] = field(default_factory=list)
+    exclude_commits: list[dict] = field(default_factory=list)
+    exclude_paths: list[dict] = field(default_factory=list)
+    accept_upstream_paths: list[dict] = field(default_factory=list)
+    adaptations: list[dict] = field(default_factory=list)
+
+
+def default_config_path() -> Path:
+    return Path(__file__).with_name(CONFIG_NAME)
+
+
+def load_config(path: str | Path | None, key: str) -> TrackedConfig:
+    target = Path(path) if path else default_config_path()
+    if not target.exists():
+        return TrackedConfig()
+    try:
+        entry = json.loads(target.read_text()).get("prs", {}).get(key, {})
+    except (OSError, ValueError) as error:
+        raise SyncError(EX_ERROR, f"cannot read {target}: {error}") from error
+    config = TrackedConfig(**{name: list(entry.get(name, [])) for name in TrackedConfig.__dataclass_fields__})
+    for name, needs in (("legacy_ports", ("subject", "through")), ("exclude_commits", ("sha",)), ("exclude_paths", ("paths",)),
+                        ("accept_upstream_paths", ("paths",)), ("adaptations", ("paths",))):
+        for item in getattr(config, name):
+            missing = [k for k in (*needs, "reason") if not item.get(k)]
+            if missing:
+                raise SyncError(EX_ERROR, f"{target}: {key} {name} entry {item} lacks {', '.join(missing)}; every exclusion must say why")
+            for field_name in ("sha", "commit", "through"):
+                if item.get(field_name) and not SHA.match(item[field_name]):
+                    raise SyncError(EX_ERROR, f"{target}: {key} {name}: {field_name} must be a full 40-character id")
+    return config
+
+
+def matches_commit(work: Path, commit: str, entry: dict, sha_key: str) -> bool:
+    """By exact id, or by patch id so an exclusion survives the PR being rebased onto new ids."""
+    if entry.get(sha_key) == commit:
+        return True
+    wanted = entry.get("patch_id")
+    return bool(wanted) and patch_id(work, commit) == wanted
+
+
+def excluded_commit(work: Path, commit: str, config: TrackedConfig) -> str | None:
+    for entry in config.exclude_commits:
+        if matches_commit(work, commit, entry, "sha"):
+            return entry["reason"]
+    return None
+
+
+def excluded_globs(work: Path, commit: str, config: TrackedConfig) -> list[tuple[str, str]]:
+    """(glob, reason) pairs for paths this fork leaves out of `commit`: per-commit entries, and global ones with no commit."""
+    out = []
+    for entry in config.exclude_paths:
+        if not entry.get("commit") and not entry.get("patch_id") or matches_commit(work, commit, entry, "commit"):
+            out += [(glob, entry["reason"]) for glob in entry["paths"]]
+    return out
+
+
+def excluded_paths_of(work: Path, commit: str, config: TrackedConfig) -> dict[str, str]:
+    rules = excluded_globs(work, commit, config)
+    return {f: reason for f in touched(work, commit) for glob, reason in rules if fnmatch.fnmatch(f, glob)}
 
 
 # --- Ledger ------------------------------------------------------------------------------------
@@ -241,29 +333,104 @@ def in_scope(path: str, dirs: set[str], globs: list[str]) -> bool:
     return any(path.startswith(d + "/") for d in dirs) or any(fnmatch.fnmatch(path, g) for g in globs)
 
 
-def infer_snapshot(work: Path, seed: str, candidates: list[str]) -> str:
-    """Which PR commit a legacy port (no trailers) was cut from: the one whose files equal the port's most often.
+def diff_lines(diff: str, sign: str) -> "collections.Counter[tuple[str, str]]":
+    """Meaningful added ('+') or removed ('-') lines per file of a zero-context diff; blank and punctuation-only
+    lines say nothing."""
+    out: collections.Counter = collections.Counter()
+    current = None
+    marker = "+++ " if sign == "+" else "--- "
+    prefix = "b/" if sign == "+" else "a/"
+    for line in diff.splitlines():
+        if line.startswith(marker):
+            current = line[len(marker) + len(prefix):] if line[len(marker):].startswith(prefix) else None
+        elif line.startswith(sign) and not line.startswith(sign * 3) and current:
+            text = line[1:].strip()
+            if any(ch.isalnum() for ch in text):
+                out[(current, text)] += 1
+    return out
 
-    Every file the port ADDED must match exactly (those are the PR's own files). A unique best score is the answer;
-    a tie, or nothing matching, is ambiguous and goes to review with the evidence."""
-    files = git("diff", "--name-only", f"{seed}^", seed, cwd=work).stdout.split()
-    added = [line.split("\t")[1] for line in git("diff", "--name-status", "--no-renames", f"{seed}^", seed, cwd=work).stdout.splitlines() if line.startswith("A")]
-    wanted = {f: git("rev-parse", f"{seed}:{f}", cwd=work).stdout.strip() for f in files}
-    scored = []
-    for commit in candidates:
-        blob = lambda f: git("rev-parse", "-q", "--verify", f"{commit}:{f}", cwd=work, check=False).stdout.strip()
-        if all(blob(f) == wanted[f] for f in added):
-            scored.append((sum(1 for f in files if blob(f) == wanted[f]), commit))
-    if not scored:
-        raise Review("ambiguous-ancestry", f"no PR commit matches the files {seed[:11]} added; it was not cut from this PR's history")
-    best = max(score for score, _ in scored)
-    top = [c for score, c in scored if score == best]
-    if len(top) > 1:
-        raise Review("ambiguous-ancestry",
-                     f"legacy port {seed[:11]} matches {len(top)} PR commits equally well ({best}/{len(files)} files); "
-                     "name the right one with --ported-head",
-                     candidates=[{"commit": c, "files_equal": best, "of": len(files)} for c in top])
-    return top[0]
+
+@dataclass
+class Evidence:
+    commit: str
+    added: "collections.Counter"
+    removed: "collections.Counter"
+    present: int
+    total: int
+
+
+@dataclass
+class EvidenceSet:
+    seed: str
+    port: "collections.Counter"
+    rows: list[Evidence]
+
+    def summary(self) -> list[dict]:
+        return [{"commit": r.commit, "present": r.present, "of": r.total} for r in self.rows if r.total][:60]
+
+
+def presence_rows(work: Path, seed: str, commits: list[str]) -> EvidenceSet:
+    """For each PR commit: how many of its own added lines the port (`seed`) contains. A commit the port took is
+    ~100% there; one it did not take is ~0%. Trees would mislead: they also hold upstream files the PR never touched."""
+    port = diff_lines(git("diff", "-U0", "--no-renames", f"{seed}^", seed, cwd=work).stdout, "+")
+    rows = []
+    for commit in commits:
+        shown = git("show", "-U0", "--no-renames", "--format=", commit, cwd=work).stdout
+        added = diff_lines(shown, "+")
+        rows.append(Evidence(commit, added, diff_lines(shown, "-"), sum(min(n, port.get(k, 0)) for k, n in added.items()), sum(added.values())))
+    return EvidenceSet(seed, port, rows)
+
+
+def verdict(present: int, total: int) -> str | None:
+    """Plain presence: only commits big enough to be evidence of INCLUSION count; coincidences in small ones do not."""
+    if total < MIN_INCLUDE_LINES:
+        return None
+    return "in" if present / total >= PORT_INCLUDED else None
+
+
+def check_head(work: Path, head: str, evidence: EvidenceSet, excludes: list[str]) -> list[str]:
+    """Contradictions between 'the port was cut from `head`' and what the port contains."""
+    reachable = set(pr_commits(work, head, excludes))
+    rows = evidence.rows
+    problems = []
+    for index, row in enumerate(rows):
+        if row.commit in reachable:
+            # A reachable commit must be in the port, except for lines a later reachable commit took back out again.
+            later = collections.Counter()
+            for after in rows[index + 1:]:
+                if after.commit in reachable:
+                    later.update(after.removed)
+            missing = {k: n - evidence.port.get(k, 0) for k, n in row.added.items() if n > evidence.port.get(k, 0)}
+            unaccounted = sum(n - min(n, later.get(k, 0)) for k, n in missing.items())
+            if row.total >= MIN_EXCLUDE_LINES and (row.total - unaccounted) / row.total <= PORT_ABSENT:
+                problems.append(f"{row.commit[:11]} is at or before {head[:11]} but {unaccounted}/{row.total} of its added lines are neither in the port nor taken back out by a later commit (so it was not ported)")
+        elif verdict(row.present, row.total) == "in":
+            problems.append(f"{row.commit[:11]} is in the port ({row.present}/{row.total} lines) but comes after {head[:11]}")
+    return problems
+
+
+def snapshot_head(work: Path, seed: str, commits: list[str], excludes: list[str], claimed: str | None) -> tuple[str, str]:
+    """The PR commit a legacy port was cut from, with how we know. A claim (from its message, the config or a flag) is
+    verified against the port's contents; without one the last commit the port clearly contains is taken."""
+    evidence = presence_rows(work, seed, commits)
+    if claimed:
+        if not has_object(work, claimed):
+            raise Review("ambiguous-ancestry", f"the port {seed[:11]} claims it was cut from {claimed[:11]}, which is not available locally")
+        problems = check_head(work, claimed, evidence, excludes)
+        if problems:
+            raise Review("ambiguous-ancestry", f"the claim that {seed[:11]} was cut from {claimed[:11]} contradicts its contents",
+                         problems[:10], evidence=evidence.summary())
+        return claimed, f"claimed head {claimed[:11]} verified: no contradiction in {len(commits)} PR commits"
+    for row in reversed(evidence.rows):
+        if verdict(row.present, row.total) == "in" and not check_head(work, row.commit, evidence, excludes):
+            return row.commit, f"inferred {row.commit[:11]}: the last PR commit the port clearly contains, with none of the later ones"
+    raise Review("ambiguous-ancestry", f"cannot tell which PR commit {seed[:11]} was cut from: its contents do not match any point in the PR's history",
+                 evidence=evidence.summary())
+
+
+def claim_in_message(work: Path, commit: str) -> str | None:
+    match = re.search(r"\bthrough\s+([0-9a-f]{40})\b", git("log", "-1", "--format=%B", commit, cwd=work).stdout)
+    return match.group(1) if match else None
 
 
 def adopted_upstream(work: Path, commit: str, onto: str, limit: int = 400) -> bool:
@@ -281,21 +448,66 @@ def adopted_upstream(work: Path, commit: str, onto: str, limit: int = 400) -> bo
     return any(patch_id(work, c) == wanted for c in candidates)
 
 
-def probe_sequence(work: Path, ours: str, commits: list[str]) -> tuple[str, list[str]] | None:
-    """Apply the PR's own new commits, one after another, to `ours` without touching any checkout.
+class PortConflict(Exception):
+    def __init__(self, commit: str, files: list[str]):
+        super().__init__(f"{commit[:11]} conflicts in {len(files)} file(s)")
+        self.commit, self.files = commit, files
 
-    Returns (the first commit that conflicts, its conflicted files), or None when all apply. This is what a port
-    does, so upstream changes the PR branch merely merged in are not mistaken for PR changes."""
+
+def restore_paths(work: Path, tree: str, source: str, paths: list[str]) -> str:
+    """`tree` with `paths` put back to how `source` has them (absent stays absent), built in a throwaway index."""
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        git("read-tree", tree, cwd=work, env=env)
+        for path in paths:
+            entry = git("ls-tree", source, "--", path, cwd=work).stdout.strip()
+            if entry:
+                meta, _ = entry.split("\t", 1)
+                mode, _kind, sha = meta.split()
+                git("update-index", "--add", "--cacheinfo", f"{mode},{sha},{path}", cwd=work, env=env)
+            else:
+                git("update-index", "--force-remove", path, cwd=work, env=env)
+        return git("write-tree", cwd=work, env=env).stdout.strip()
+
+
+def message_for(work: Path, commit: str, slug: str, number: int, head: str | None, left_out: dict[str, str]) -> str:
+    body = git("log", "-1", "--format=%B", commit, cwd=work).stdout.rstrip()
+    lines = [body, ""]
+    if left_out:
+        lines += ["Not ported from this commit (tracked-prs.json): " + ", ".join(sorted(left_out)), ""]
+    lines += [f"{TRAILER_PR}: {slug}#{number}", f"{TRAILER_COMMIT}: {commit}"]
+    if head:
+        lines.append(f"{TRAILER_HEAD}: {head}")
+    return "\n".join(lines)  # commit-tree adds the final newline; a replayed cherry-pick stores exactly this
+
+
+def apply_commits(work: Path, ours: str, commits: list[str], config: TrackedConfig, *, slug: str | None = None,
+                  number: int | None = None, head: str | None = None) -> str:
+    """Take `commits` onto `ours`, one stack commit per PR commit, without touching any checkout.
+
+    Each is a three-way merge against its own parent (what a cherry-pick does) with the paths the fork leaves out
+    put back. With `slug` the new commits keep the PR author, date and message and gain the tracking trailers;
+    without it they are throwaway probe commits. Raises PortConflict at the first commit that does not apply."""
     current = ours
-    for commit in commits:
+    for index, commit in enumerate(commits):
         proc = git("merge-tree", "--write-tree", "--name-only", "--no-messages", f"--merge-base={commit}^", current, commit, cwd=work, check=False)
         lines = proc.stdout.splitlines()
-        if proc.returncode == 1:
-            return commit, [line for line in lines[1:] if line]
-        if proc.returncode != 0:
+        if proc.returncode not in (0, 1) or not lines:
             raise SyncError(EX_ERROR, f"git merge-tree failed: {proc.stderr.strip()[-300:]}")
-        current = git("commit-tree", lines[0], "-p", current, "-m", "probe", cwd=work, env=fork_sync.IDENTITY).stdout.strip()
-    return None
+        left_out = excluded_paths_of(work, commit, config)
+        conflicts = [line for line in lines[1:] if line and line not in left_out]
+        if conflicts:
+            raise PortConflict(commit, conflicts)
+        tree = restore_paths(work, lines[0], current, sorted(left_out)) if left_out else lines[0]
+        if slug is None:
+            current = git("commit-tree", tree, "-p", current, "-m", "probe", cwd=work, env=fork_sync.IDENTITY).stdout.strip()
+            continue
+        a_name, a_email, a_date, c_name, c_email, c_date = git("log", "-1", "--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI", commit, cwd=work).stdout.strip().split("\0")
+        env = {"GIT_AUTHOR_NAME": a_name, "GIT_AUTHOR_EMAIL": a_email, "GIT_AUTHOR_DATE": a_date,
+               "GIT_COMMITTER_NAME": c_name, "GIT_COMMITTER_EMAIL": c_email, "GIT_COMMITTER_DATE": c_date}
+        message = message_for(work, commit, slug, number, head if index == len(commits) - 1 else None, left_out)
+        current = git("commit-tree", tree, "-p", current, "-m", message, cwd=work, env=env).stdout.strip()
+    return current
 
 
 def verify_inclusion(work: Path, head: str, merge_commit: str) -> str:
@@ -320,34 +532,57 @@ def verify_inclusion(work: Path, head: str, merge_commit: str) -> str:
 
 def build_plan(work: Path, *, number: int, slug: str, info: PrInfo, head: str, onto: str, main: str | None,
                upstream_main: str, stack: str | None, ledger: dict, seed_from: str | None,
-               ported_head: str | None, scope_globs: list[str]) -> Plan:
+               ported_head: str | None, scope_globs: list[str], config: TrackedConfig | None = None) -> Plan:
+    config = config or TrackedConfig()
     key = f"{slug}#{number}"
     plan = Plan(number, info.state, "review", "", head, onto)
     excludes = [onto, upstream_main]
     try:
         stack_only = [] if not stack else git("rev-list", stack, f"^{onto}", f"^{upstream_main}", cwd=work).stdout.split()
         ported = merge_ledger(read_stack_trailers(work, stack, [onto, upstream_main], key), ledger, work, stack_only)
-        if ported_head:
+        all_commits = pr_commits(work, head, excludes)
+        # Legacy ports (made before trailers existed) are named in the tracked config; their claimed source is verified.
+        for legacy in config.legacy_ports:
+            found = [c for c in stack_only if c not in ported.stack_commits and
+                     git("log", "-1", "--format=%s", c, cwd=work).stdout.strip() == legacy["subject"]]
+            if len(found) > 1:
+                raise Review("ambiguous-ancestry", f"the legacy port {legacy['subject']!r} matches {len(found)} stack commits")
+            if found:
+                source, how = snapshot_head(work, found[0], all_commits, excludes, legacy["through"])
+                ported.heads.append(source)
+                ported.commits.add(source)
+                ported.stack_commits.append(found[0])
+                ported.sources.append(f"legacy port {found[0][:11]}: {how}")
+        if seed_from:
+            claimed = ported_head or claim_in_message(work, seed_from)
+            source, how = snapshot_head(work, seed_from, all_commits, excludes, claimed)
+            ported.heads.append(source)
+            ported.commits.add(source)
+            if seed_from not in ported.stack_commits:
+                ported.stack_commits.append(seed_from)
+            ported.sources.append(f"--seed-from {seed_from[:11]}: {how}")
+        elif ported_head:
             if not has_object(work, ported_head) or not is_ancestor(work, ported_head, head):
                 raise Review("ambiguous-ancestry", f"--ported-head {ported_head[:11]} is not part of the PR's history")
             ported.heads.append(ported_head)
             ported.commits.add(ported_head)
-            ported.sources.append("--ported-head")
+            ported.sources.append("--ported-head (taken as given: no --seed-from to check it against)")
+        ported.heads = list(dict.fromkeys(ported.heads))
         plan.ported = {"heads": ported.heads, "commits": len(ported.commits), "stack_commits": ported.stack_commits, "sources": ported.sources}
 
         if info.state == "CLOSED":
             raise Review("closed", f"PR #{number} was closed without merging; keep the port or retire it by hand")
         if info.state == "MERGED":
-            return merged_plan(work, plan, info, head, onto, ported, seed_from)
+            return merged_plan(work, plan, info, head, onto, ported, stack_only, config)
         return open_plan(work, plan, number=number, slug=slug, head=head, onto=onto, stack=stack, stack_only=stack_only,
-                         ported=ported, excludes=excludes, seed_from=seed_from, scope_globs=scope_globs)
+                         ported=ported, excludes=excludes, all_commits=all_commits, scope_globs=scope_globs, config=config)
     except Review as review:
         plan.action, plan.reason = "review", review.item["detail"]
         plan.review.append(review.item)
         return plan
 
 
-def merged_plan(work, plan: Plan, info: PrInfo, head, onto, ported: Ported, seed_from) -> Plan:
+def merged_plan(work, plan: Plan, info: PrInfo, head, onto, ported: Ported, stack_only: list[str], config: TrackedConfig) -> Plan:
     mc = info.merge_commit
     if not mc:
         raise Review("content-mismatch", "GitHub reports the PR merged but gave no merge commit")
@@ -357,35 +592,46 @@ def merged_plan(work, plan: Plan, info: PrInfo, head, onto, ported: Ported, seed
         plan.action, plan.reason = "wait", f"merged upstream as {mc[:11]}, which the sync target {onto[:11]} does not contain yet; keep the port"
         return plan
     how = verify_inclusion(work, head, mc)
-    retire = list(ported.stack_commits) or ([seed_from] if seed_from else [])
+    retire = list(ported.stack_commits)  # the original (legacy) port and every incremental one
+    # Personal adaptations must not be dropped with the port: any other stack commit that touches files the PR adds is
+    # either acknowledged in the config or stops the retirement for a person to look at.
+    base = git("merge-base", head, onto, cwd=work, check=False).stdout.strip() or onto
+    pr_added = set(git("diff", "--diff-filter=A", "--name-only", base, head, cwd=work).stdout.split()) if base != onto else set()
+    covered = [item for entry in (*config.adaptations, *config.accept_upstream_paths) for item in entry["paths"]]
+    loose = []
+    for commit in stack_only:
+        if commit in retire:
+            continue
+        files = pr_added & set(touched(work, commit))
+        if files and not all(any(fnmatch.fnmatch(f, g) for g in covered) for f in files):
+            loose.append(commit)
+    if loose:
+        raise Review("adaptation-at-merge",
+                     f"{len(loose)} stack commit(s) that are not part of the port touch files the PR adds: personal adaptations, or a port "
+                     "not recorded as one. Record the port (trailers, legacy_ports) or acknowledge the adaptation in tracked-prs.json",
+                     sorted({f for c in loose for f in pr_added & set(touched(work, c))})[:30], commits=[c[:11] for c in loose])
     plan.drop = retire
-    plan.source = {"merge_commit": mc, "verified": how}
+    plan.source = {"merge_commit": mc, "verified": how, "retire": [{"commit": c, "subject": git("log", "-1", "--format=%s", c, cwd=work).stdout.strip()} for c in retire]}
     if retire:
-        plan.action, plan.reason = "drop", f"merged upstream as {mc[:11]} and verified ({how}); retire the port with --port OLD=drop"
+        plan.action, plan.reason = "drop", f"merged upstream as {mc[:11]} and verified ({how}); retire {len(retire)} port commit(s) with --port OLD=drop"
     else:
         plan.action, plan.reason = "noop", f"merged upstream and verified ({how}); the stack carries no port of it"
     return plan
 
 
-def open_plan(work, plan: Plan, *, number, slug, head, onto, stack, stack_only, ported: Ported, excludes, seed_from,
-              scope_globs) -> Plan:
-    all_commits = pr_commits(work, head, excludes)
+def open_plan(work, plan: Plan, *, number, slug, head, onto, stack, stack_only, ported: Ported, excludes, all_commits,
+              scope_globs, config: TrackedConfig) -> Plan:
     base_hint = git("merge-base", head, onto, cwd=work, check=False).stdout.strip() or onto
-    files_of_ported: list[str] = []
     last: str | None = None
     if not ported.heads and not ported.commits:
         pr_added = set(git("diff", "--diff-filter=A", "--name-only", base_hint, head, cwd=work).stdout.split())
         overlapping = [c for c in stack_only if pr_added & set(touched(work, c))]
-        if seed_from:
-            last = infer_snapshot(work, seed_from, all_commits)
-            files_of_ported = touched(work, seed_from)
-            plan.ported["sources"].append(f"inferred from {seed_from[:11]}: {last[:11]}")
-        elif overlapping:
+        if overlapping:
             raise Review("legacy-overlap",
                          f"the stack already has {len(overlapping)} commit(s) touching files only this PR adds, with no trailers: "
-                         "pass --seed-from <that stack commit>",
+                         "pass --seed-from <that stack commit> or name it in tracked-prs.json legacy_ports",
                          [c[:11] for c in overlapping[:10]])
-        mode = "port-full" if not last else "port-incremental"
+        mode = "port-full"
     else:
         order = [h for h in ported.heads if all(h == o or is_ancestor(work, o, h) for o in ported.heads if has_object(work, o))]
         if not ported.heads:
@@ -398,8 +644,7 @@ def open_plan(work, plan: Plan, *, number, slug, head, onto, stack, stack_only, 
             plan.action, plan.reason = "noop", f"head {head[:11]} is already ported"
             plan.source = {"head": head, "commits": []}
             return plan
-    skipped_upstream: list[str] = []
-    skipped_dupes: list[str] = []
+    skipped = {"duplicates": [], "upstream": [], "excluded": []}
     if last and not is_ancestor(work, last, head):
         # force-pushed or rebased PR: every ported commit must still be there, by patch, or we do not know what is new
         known = {patch_id(work, c) for c in all_commits}
@@ -414,39 +659,45 @@ def open_plan(work, plan: Plan, *, number, slug, head, onto, stack, stack_only, 
         candidates = pr_commits(work, head, excludes + [last])
     else:
         candidates = all_commits
-    ported_patches = {patch_id(work, c) for c in ported.commits if has_object(work, c)} - {None}
+    held = {patch_id(work, c) for c in [*ported.commits, *stack_only] if has_object(work, c)} - {None}
     new = []
     for commit in candidates:
         if commit in ported.commits:
             continue
-        if patch_id(work, commit) in ported_patches:
-            skipped_dupes.append(commit)
+        reason = excluded_commit(work, commit, config)
+        left_out = excluded_paths_of(work, commit, config)
+        if not reason and left_out and set(left_out) >= set(touched(work, commit)):
+            reason = "every path it changes is left out: " + "; ".join(sorted(set(left_out.values())))
+        if reason:
+            skipped["excluded"].append({"commit": commit, "reason": reason})
+        elif patch_id(work, commit) in held:
+            skipped["duplicates"].append(commit)
         elif adopted_upstream(work, commit, onto):
-            skipped_upstream.append(commit)
+            skipped["upstream"].append(commit)
         else:
             new.append(commit)
-    plan.source = {"head": head, "base": last or base_hint, "commits": new, "skipped_duplicates": skipped_dupes,
-                   "skipped_upstream": skipped_upstream, "onto": onto}
+    plan.source = {"head": head, "base": last or base_hint, "commits": new, "skipped_duplicates": skipped["duplicates"],
+                   "skipped_upstream": skipped["upstream"], "skipped_excluded": skipped["excluded"], "onto": onto,
+                   "partial": {c[:11]: sorted(excluded_paths_of(work, c, config)) for c in new if excluded_paths_of(work, c, config)}}
     if not new:
-        plan.action, plan.reason = "noop", f"head {head[:11]} adds nothing new to port ({len(skipped_dupes)} duplicate, {len(skipped_upstream)} already upstream)"
+        plan.action = "noop"
+        plan.reason = (f"head {head[:11]} adds nothing new to port ({len(skipped['duplicates'])} duplicate, "
+                       f"{len(skipped['upstream'])} already upstream, {len(skipped['excluded'])} deliberately excluded)")
         return plan
 
     if last or scope_globs:
-        # What the port already covers: the legacy port's files, the ported PR commits' files, and the stack
-        # commits that carry the PR.
-        covered = set(files_of_ported)
-        if seed_from:
-            covered |= set(touched(work, seed_from))
+        # What the port already covers: the ported PR commits' files and the stack commits that carry the PR.
+        covered = set()
         for commit in ported.commits:
             if has_object(work, commit):
                 covered |= set(touched(work, commit))
         for commit in ported.stack_commits:
             covered |= set(touched(work, commit))
-        files_of_ported = sorted(covered)
-        dirs = scope_dirs(files_of_ported)
+        dirs = scope_dirs(sorted(covered))
         stray = {}
         for commit in new:
-            outside = [f for f in touched(work, commit) if not in_scope(f, dirs, scope_globs)]
+            left_out = excluded_paths_of(work, commit, config)
+            outside = [f for f in touched(work, commit) if f not in left_out and not in_scope(f, dirs, scope_globs)]
             if outside:
                 stray[commit[:11]] = outside
         if stray:
@@ -455,15 +706,14 @@ def open_plan(work, plan: Plan, *, number, slug, head, onto, stack, stack_only, 
                          f"{len(stray)} new PR commit(s) touch {len(flat)} file(s) outside the directories the port already covers; "
                          "approve them with --scope '<glob>' after reading them",
                          flat[:30], commits=sorted(stray))
-    stuck = probe_sequence(work, stack or onto, new)
-    if stuck:
-        commit, conflicts = stuck
-        raise Review("conflict", f"PR commit {commit[:11]} ({git('log', '-1', '--format=%s', commit, cwd=work).stdout.strip()[:70]}) conflicts with "
-                     f"{'the current stack' if stack else 'the sync target'} in {len(conflicts)} file(s)", conflicts[:30], commits=[commit])
+    try:
+        apply_commits(work, stack or onto, new, config)
+    except PortConflict as stuck:
+        raise Review("conflict", f"PR commit {stuck.commit[:11]} ({git('log', '-1', '--format=%s', stuck.commit, cwd=work).stdout.strip()[:70]}) conflicts with "
+                     f"{'the current stack' if stack else 'the sync target'} in {len(stuck.files)} file(s)", stuck.files[:30], commits=[stuck.commit]) from None
     plan.action = mode
     plan.reason = f"{len(new)} PR commit(s) to port onto {onto[:11]}" + (f" (continuing from {last[:11]})" if last else " (first port)")
-    cumulative = sorted(ported.commits | set(new))
-    plan.trailers = trailer_block(slug, number, head, cumulative)
+    plan.trailers = trailer_block(slug, number, head, sorted(ported.commits | set(new)))
     return plan
 
 
@@ -487,15 +737,19 @@ def prepare_work(repo: Path, upstream: str, number: int) -> tuple[Path, Path, st
     return scratch, work, head, upstream_main
 
 
-def plan_in_work(work: Path, repo: Path, upstream: str, paths, args, onto: str, number: int) -> Plan:
-    """The plan inside an existing scratch clone (fork_sync's), for the sync target `onto`."""
+def plan_in_work(work: Path, repo: Path, upstream: str, paths, args, onto: str, number: int, stack: str | None = None) -> Plan:
+    """The plan inside an existing scratch clone (fork_sync's), for the sync target `onto`.
+
+    `stack` is the stack to plan against (default: the local stack ref); fork_sync passes the stack it has just advanced."""
     head, upstream_main = fetch_pr_refs(work, repo, number)
-    stack = git("rev-parse", "-q", "--verify", fork_stack.STACK_REF, cwd=work, check=False).stdout.strip() or None
+    stack = stack or git("rev-parse", "-q", "--verify", fork_stack.STACK_REF, cwd=work, check=False).stdout.strip() or None
+    slug_ = getattr(args, "slug", None) or slug_of(upstream)
     rev = lambda name: git("rev-parse", "--verify", f"{name}^{{commit}}", cwd=work).stdout.strip() if name else None
-    return build_plan(work, number=number, slug=getattr(args, "slug", None) or slug_of(upstream),
+    return build_plan(work, number=number, slug=slug_,
                       info=pr_info(upstream, number, args.pr_info), head=head, onto=onto, main=None,
                       upstream_main=upstream_main, stack=stack, ledger=load_ledger(paths, number),
-                      seed_from=rev(args.seed_from), ported_head=rev(args.ported_head), scope_globs=args.scope or [])
+                      seed_from=rev(args.seed_from), ported_head=rev(args.ported_head), scope_globs=args.scope or [],
+                      config=load_config(getattr(args, "config", None), f"{slug_}#{number}"))
 
 
 def make_plan(args, ctx_repo: Path, upstream: str, paths, onto_rev: str | None = None, main: str | None = None) -> Plan:
@@ -510,7 +764,8 @@ def make_plan(args, ctx_repo: Path, upstream: str, paths, onto_rev: str | None =
         seed = git("rev-parse", "--verify", f"{args.seed_from}^{{commit}}", cwd=work).stdout.strip() if args.seed_from else None
         ported_head = git("rev-parse", "--verify", f"{args.ported_head}^{{commit}}", cwd=work).stdout.strip() if args.ported_head else None
         return build_plan(work, number=number, slug=slug, info=info, head=head, onto=onto, main=main, upstream_main=upstream_main,
-                          stack=stack, ledger=ledger, seed_from=seed, ported_head=ported_head, scope_globs=args.scope or [])
+                          stack=stack, ledger=ledger, seed_from=seed, ported_head=ported_head, scope_globs=args.scope or [],
+                          config=load_config(getattr(args, "config", None), f"{slug}#{number}"))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -549,6 +804,25 @@ def report_once(paths, plan: Plan, slug: str, ledger: dict, dry_run: bool) -> No
     fork_sync.notify(path)
 
 
+def report_review(paths, number: int, slug: str, head: str, onto: str, kind: str, detail: str, files: list[str], dry_run: bool) -> None:
+    """Report one problem once (per head, target and kind), the way a plan's review is reported."""
+    plan = Plan(number, "OPEN", "review", detail, head, onto, review=[{"kind": kind, "detail": detail, **({"files": files} if files else {})}])
+    ledger = load_ledger(paths, number)
+    report_once(paths, plan, slug, ledger, dry_run)
+    if not dry_run:
+        save_ledger(paths, number, ledger)
+
+
+def mark_checked(paths, number: int, plan: dict | None) -> None:
+    """Remember the head that was planned and acted on. Called only after a sync fully succeeded: an error, a review or a
+    failed gate leaves the ledger exactly as it was."""
+    if not plan or plan.get("action") == "review":
+        return
+    ledger = load_ledger(paths, number)
+    ledger.update(last_checked_at=time.time(), last_head=plan["head"], last_action=plan["action"])
+    save_ledger(paths, number, ledger)
+
+
 def cmd_plan(args, track: bool) -> int:
     repo = Path(args.repo).resolve()
     upstream = args.upstream or git("remote", "get-url", "upstream", cwd=repo).stdout.strip()
@@ -558,14 +832,18 @@ def cmd_plan(args, track: bool) -> int:
         if track and not args.force:
             head_now = remote_pr_head(upstream, args.pr)
             age = time.time() - ledger["last_checked_at"]
-            if head_now == ledger["last_head"] and age < interval(args):
+            if head_now in (ledger["last_head"], ledger.get("last_review_head")) and age < interval(args):
                 print(json.dumps({"pr": args.pr, "action": "skipped", "reason": f"head unchanged; next check in {int(interval(args) - age)}s"}))
                 return EX_OK
         plan = make_plan(args, repo, upstream, paths)
         print(json.dumps(plan.as_json(), indent=2))
         if track and not args.dry_run:
             report_once(paths, plan, args.slug or slug_of(upstream), ledger, False)
-            ledger.update(last_checked_at=time.time(), last_head=plan.head, last_action=plan.action)
+            ledger["last_checked_at"] = time.time()
+            if plan.action == "review":
+                ledger["last_review_head"] = plan.head  # remembered for cadence only: a review never counts as handled
+            else:
+                ledger.update(last_head=plan.head, last_action=plan.action)
             save_ledger(paths, args.pr, ledger)
         return EX_BLOCKED if plan.action == "review" else EX_OK
 
@@ -616,6 +894,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--ported-head", help="the PR commit the legacy port was cut from, when it cannot be inferred")
     parser.add_argument("--scope", action="append", help="extra path glob the port may touch (approves unrelated-looking changes)")
     parser.add_argument("--pr-info", help="JSON file standing in for GitHub: {state, merge_commit}")
+    parser.add_argument("--config", help=f"tracked exclusions and legacy ports (default: {CONFIG_NAME} beside this tool)")
     parser.add_argument("--min-interval", type=int, help="track: seconds between full checks while the PR head is unchanged")
     parser.add_argument("--force", action="store_true", help="track: ignore the cadence")
     parser.add_argument("--dry-run", action="store_true", help="track: print the plan, remember and report nothing")

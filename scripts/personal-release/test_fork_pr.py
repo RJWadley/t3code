@@ -38,7 +38,7 @@ def commit(repo, files, message, author="Ann"):
 class PrWorld:
     """An upstream whose PR #7 adds two files, and a fork whose stack carries a port of that PR."""
 
-    def __init__(self, root: Path, trailers: bool = True, adapted: bool = False):
+    def __init__(self, root: Path, trailers: bool = True, adapted: bool = False, claim: str | None = None):
         self.root = root
         self.up = root / "upstream"
         self.up.mkdir()
@@ -61,6 +61,8 @@ class PrWorld:
         body = PORT_SUBJECT
         if trailers:
             body += "\n\n" + fork_pr.trailer_block("upstream", 7, self.p2, [self.p1, self.p2])
+        elif claim:
+            body += f"\n\nPort of the PR through {getattr(self, claim)} as one feature."
         self.port_files = {"feature/a.txt": "a1\n", "feature/b.txt": "b1\n"}  # what the PR (and upstream's squash) hold
         # an adapted port differs from the PR inside the port commit itself, as a real port made against a newer upstream does
         commit(self.repo, {**self.port_files, **({"feature/a.txt": "a1\nadapted\n"} if adapted else {})}, body, "Robbie")
@@ -75,6 +77,11 @@ class PrWorld:
     def stack_port(self):
         return [c for c in git(self.repo, "rev-list", "--reverse", f"{self.t1}..refs/stack/personal").split()
                 if git(self.repo, "log", "-1", "--format=%s", c) == PORT_SUBJECT][0]
+
+    def write_config(self, **entry):
+        path = self.root / "tracked.json"
+        path.write_text(json.dumps({"version": 1, "prs": {"upstream#7": entry}}))
+        return str(path)
 
     def set_pr_head(self, sha):
         git(self.up, "update-ref", "refs/pull/7/head", sha)
@@ -236,10 +243,18 @@ class PlanTests(unittest.TestCase):
         self.assertFalse(self.w.state.exists())
 
 
+def small_evidence(testcase):
+    """The fixtures' commits are a line or two: let them count as evidence (real PRs use the real thresholds)."""
+    patcher = patch.multiple(fork_pr, MIN_INCLUDE_LINES=1, MIN_EXCLUDE_LINES=1)
+    patcher.start()
+    testcase.addCleanup(patcher.stop)
+
+
 class LegacyTests(unittest.TestCase):
     """A port made before trailers existed."""
 
     def setUp(self):
+        small_evidence(self)
         self._dir = TemporaryDirectory()
         self.addCleanup(self._dir.cleanup)
         self.w = PrWorld(Path(self._dir.name), trailers=False)
@@ -254,16 +269,40 @@ class LegacyTests(unittest.TestCase):
         self.assertEqual(plan["action"], "noop")
         self.assertTrue(any("inferred" in s for s in plan["ported"]["sources"]))
 
-    def test_an_ambiguous_snapshot_stops_until_a_head_is_named(self):
+    def test_the_snapshot_is_inferred_from_what_the_port_contains_not_from_file_equality(self):
         w = self.w
         p3 = w.pr_commit({"feature/c.txt": "c1\n"}, "feat: c (not in the port)")
-        code, plan = w.plan("--seed-from", w.stack_port())
+        _, plan = w.plan("--seed-from", w.stack_port(), expect=0)
+        self.assertEqual((plan["action"], plan["source"]["commits"]), ("port-incremental", [p3]))
+        self.assertEqual(plan["ported"]["heads"], [w.p2])
+        self.assertTrue(any("inferred" in src for src in plan["ported"]["sources"]))
+
+    def test_a_named_head_is_checked_against_the_port_not_trusted(self):
+        w = self.w
+        p3 = w.pr_commit({"feature/c.txt": "c1\n"}, "feat: c (not in the port)")
+        seed = w.stack_port()
+        code, too_late = w.plan("--seed-from", seed, "--ported-head", p3)
+        self.assertEqual((code, too_late["review"][0]["kind"]), (sync.EX_BLOCKED, "ambiguous-ancestry"))
+        self.assertIn("so it was not ported", " ".join(too_late["review"][0]["files"]))
+        code, too_early = w.plan("--seed-from", seed, "--ported-head", w.p1)
         self.assertEqual(code, sync.EX_BLOCKED)
-        item = plan["review"][0]
-        self.assertEqual(item["kind"], "ambiguous-ancestry")
-        self.assertEqual({c["commit"] for c in item["candidates"]}, {w.p2, p3})
-        _, named = w.plan("--seed-from", w.stack_port(), "--ported-head", w.p2, expect=0)
-        self.assertEqual(named["source"]["commits"], [p3])
+        self.assertIn("comes after", " ".join(too_early["review"][0]["files"]))
+        _, right = w.plan("--seed-from", seed, "--ported-head", w.p2, expect=0)
+        self.assertEqual(right["source"]["commits"], [p3])
+
+    def test_evidence_that_does_not_fit_any_point_in_the_history_is_not_guessed(self):
+        # a port that holds the first and third PR commits but not the second
+        w = self.w
+        p3 = w.pr_commit({"feature/c.txt": "c1\n"}, "feat: c")
+        git(w.repo, "checkout", "-q", "main")
+        for name in ("feature/b.txt",):
+            git(w.repo, "rm", "-q", name)
+        commit(w.repo, {"feature/c.txt": "c1\n"}, "feat(captain): odd port with the wrong commits", "Robbie")
+        w.build_stack()
+        odd = [c for c in git(w.repo, "rev-list", "--reverse", f"{w.t1}..refs/stack/personal").split()
+               if git(w.repo, "log", "-1", "--format=%s", c) == "feat(captain): odd port with the wrong commits"][0]
+        code, plan = w.plan("--seed-from", odd)
+        self.assertEqual((code, plan["review"][0]["kind"]), (sync.EX_BLOCKED, "ambiguous-ancestry"))
 
     def test_recording_the_ported_head_replaces_the_flags(self):
         w = self.w
@@ -377,7 +416,9 @@ class SyncHookTests(unittest.TestCase):
         w.set_info("MERGED", squash)
         with patch.object(sync, "notify"):
             self.run_sync(expect=sync.EX_BLOCKED)  # without tracking the stack stops on the port's conflict
-        log = self.run_sync("--track-pr", "7", "--retry")
+        # the adaptation inside the port is only dropped once the config says upstream's version is wanted
+        cfg = w.write_config(accept_upstream_paths=[{"paths": ["feature/a.txt"], "reason": "upstream's version is what the fork wants"}])
+        log = self.run_sync("--track-pr", "7", "--retry", "--pr-config", cfg)
         self.assertIn("PR #7: drop", log)
         ref = f"refs/heads/sync/nightly/{T2}"
         self.assertEqual(git(self.fork, "show", f"{ref}:feature/a.txt"), "a1", "upstream's version wins once the port is retired")

@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "_comment": "Per-PR choices the fork makes on purpose, read by fork_pr.py. Every entry needs a reason. Exclusions match by commit id or patch id, so they survive the PR being rebased.",
+  "prs": {
+    "pingdotgg/t3code#67294": {
+      "title": "Theo Browne's captain branch (t3/analyze-projects-multi-agent-fork)",
+      "legacy_ports": [
+        {
+          "subject": "feat(captain): coordinate worker threads from a single Labs conversation",
+          "through": "96a48f2c94717031e0bf63f903262e187891014a",
+          "reason": "The original port (b39d634527c, one commit on upstream 82fd7e20437) predates trailers. Its message names 96a48f2; line-presence evidence confirms it (every PR commit up to 96a48f2 is 97-100% in the port, every later one 0-46%). Retire it together with the incremental ports when upstream merges the PR."
+        }
+      ],
+      "exclude_commits": [
+        {
+          "sha": "43610533f27b4380b56de9ea7ca8748abe81b405",
+          "patch_id": "dea22c9132a864cb6a17d4f9c2906adaa7bd17c3",
+          "reason": "Labs names Captain mode as part of Slop (LabsScreen, ThreadSettingsSections). The fork has no hidden Slop settings, so there is nothing for this commit to rename."
+        }
+      ],
+      "exclude_paths": [
+        {
+          "commit": "89751352959ca51398a44c544b928d35390cd93f",
+          "patch_id": "d5b43bbfa0ecf251cd0f7d5e483255d26bb9c95d",
+          "paths": [
+            "apps/*/src/features/settings/useHiddenSettings.ts",
+            "apps/web/src/components/settings/useHiddenSettings.ts"
+          ],
+          "reason": "The hidden-settings parts of 'every thread a /captain draft starts is a captain'. The fork has no hidden settings; the rest of the commit (useMultipleModelSend.ts) is ported."
+        }
+      ],
+      "adaptations": [
+        {
+          "paths": [
+            "apps/server/src/peer/handoff/ThreadHandoff.ts"
+          ],
+          "reason": "Keeps the fork's destination-aware sender and title handling (the personal handoff feature) while taking the PR's captain-aware message selection."
+        },
+        {
+          "paths": [
+            "packages/provider-core/src/server/runtimeInstructions.ts"
+          ],
+          "reason": "Keeps the fork's current pull request wording and takes only the PR's sentence that lets a captain's threads watch."
+        },
+        {
+          "paths": [
+            "apps/server/src/orchestration-v2/ThreadFind.ts",
+            "apps/web/src/components/chat/threadFind.ts"
+          ],
+          "reason": "The rendered-row cache helper is widened to the PR's sent rows (fork reconciliation)."
+        },
+        {
+          "paths": [
+            "apps/server/stories/ContextMilestones.story.ts",
+            "apps/server/src/provider/agentContextBudget.json",
+            "apps/server/testkit/fixtures/*/muse_transcript.ndjson"
+          ],
+          "reason": "The fork's context-reminder story and budget expect the PR's new brief wording for agent messages; the Muse fixtures follow the combined text."
+        },
+        {
+          "paths": [
+            "docs/user/subagents.md"
+          ],
+          "reason": "Left as on the fork: the fork's nightly merge emptied the file and the PR no longer has a Captains section there."
+        }
+      ],
+      "accept_upstream_paths": []
+    }
+  }
+}

@@ -33,6 +33,11 @@ stay on this machine and never become public ancestors; main still moves only th
 conflicting feature commit is replaced by its port with `--port OLD=NEW`, or the whole result is pinned to a
 tree a person resolved with `--reference`. `--stack --build` builds from the published candidate.
 
+`--track-pr N` also follows an upstream PR the fork carries (fork_pr.py): a merged, verified PR retires its port
+(legacy and incremental, unless that would lose a fork adaptation); an open PR is planned against the stack as advanced
+to the tag, and with `--pr-port` its clean new commits are applied on top so the candidate and its gate contain them.
+A review, a conflict or a failed gate never blocks the upstream sync and never moves the stack or the PR ledger.
+
 Exit codes: 0 ok / nothing to do, 2 usage, 3 channel empty, 4 upstream tag moved, 5 blocked
 (conflict or failed gate, reported once per fingerprint), 75 another run holds the lock.
 """
@@ -42,6 +47,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import fcntl
+import fnmatch
 import json
 import os
 import re
@@ -66,6 +72,7 @@ CHANNELS: dict[str, re.Pattern[str]] = {
     "play-alpha": re.compile(r"^android-beta-(\d+)$"),
 }
 STATE_VERSION = 1
+NO_SIGNING = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "commit.gpgsign", "GIT_CONFIG_VALUE_0": "false"}
 IDENTITY = {
     "GIT_AUTHOR_NAME": "fork-sync",
     "GIT_AUTHOR_EMAIL": "fork-sync@localhost",
@@ -89,7 +96,7 @@ def now() -> str:
 
 
 def git(*args: str, cwd: str | Path | None = None, check: bool = True, env: dict[str, str] | None = None):
-    full_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **(env or {})}
+    full_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **NO_SIGNING, **(env or {})}
     proc = subprocess.run(["git", *args], cwd=cwd, env=full_env, text=True, capture_output=True)
     if check and proc.returncode != 0:
         raise SyncError(EX_ERROR, f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip()[-600:]}")
@@ -264,6 +271,7 @@ class Integration:
     rebase_detail: str
     stack_head: str | None = None
     pr_plan: dict | None = None
+    pr_applied: list | None = None
 
 
 def clone_work(repo: Path, fork_url: str, upstream_url: str, work: Path) -> None:
@@ -299,11 +307,15 @@ def integrate(work: Path, fork_head: str, tag: str, tag_sha: str) -> Integration
     return Integration("merged", commit, [], rebase, rebase_commit, detail)
 
 
-def integrate_stack(ctx: "Context", work: Path, fork_head: str, tag: str, tag_sha: str, args) -> Integration:
+def integrate_stack(ctx: "Context", work: Path, fork_head: str, tag: str, tag_sha: str, args, with_pr_port: bool = True) -> Integration:
     """Advance the local patch stack onto the tag and publish only a two-parent join of (main, tag).
 
     The stack is a real rebase of the fork's commits; what becomes public is one ordinary-looking merge
-    commit whose content is the verified stack tree, so the stack's rewritten commits never leave this machine."""
+    commit whose content is the verified stack tree, so the stack's rewritten commits never leave this machine.
+
+    With --track-pr the tracked upstream PR is consulted: a merged, verified PR retires its port before the
+    advance; an open PR is planned against the advanced stack and, with --pr-port, its clean new commits are
+    applied on top so the candidate (and its gate) really contains them."""
     if git("merge-base", "--is-ancestor", fork_head, tag_sha, cwd=work, check=False).returncode == 0:
         return Integration("fast_forward", tag_sha, [], "skipped", None, "fork has no commits upstream lacks")
     retry(lambda: git("fetch", "--quiet", "--no-tags", str(ctx.repo), "+refs/stack/*:refs/stack/*", cwd=work))
@@ -312,12 +324,19 @@ def integrate_stack(ctx: "Context", work: Path, fork_head: str, tag: str, tag_sh
         raise SyncError(EX_ERROR, f"--stack needs the local patch stack ({fork_stack.STACK_REF}); run fork_stack.py build first")
     synced = git("rev-parse", "-q", "--verify", fork_stack.SYNCED_REF, cwd=work, check=False).stdout.strip() or None
     ports = fork_stack.parse_ports(ctx.repo, args.port)
-    pr_plan = track_pr(ctx, work, args, tag_sha, ports) if args.track_pr else None
+    tracker = PrTracker(ctx, work, args, tag_sha) if args.track_pr else None
+    pr_plan = tracker.before_advance(stack, ports) if tracker else None
     try:
         plan = fork_stack.plan_advance(
             work, stack=stack, synced=synced, onto=tag_sha, main=fork_head, reference=args.reference,
             ports=ports)
-        commit = fork_stack.make_join(work, main=fork_head, target=tag_sha, stack=plan.result.head,
+        dropped = [old for old, new in ports.items() if new == fork_stack.DROP]
+        if tracker and dropped:
+            tracker.protect_adaptations(plan, fork_head, dropped)
+        head, applied = plan.result.head, []
+        if tracker and not pr_plan:
+            pr_plan, head, applied = tracker.after_advance(plan.result.head, with_pr_port and getattr(args, "pr_port", False))
+        commit = fork_stack.make_join(work, main=fork_head, target=tag_sha, stack=head,
                                       message=f"merge: integrate upstream {tag}")
     except fork_stack.StackError as error:
         if error.code == fork_stack.EX_CONFLICT:
@@ -328,33 +347,102 @@ def integrate_stack(ctx: "Context", work: Path, fork_head: str, tag: str, tag_sh
     if commit is None:
         return Integration("stack_error", None, [], "stack:refused", None, "the join would add nothing to main")
     detail = f"{len(plan.result.outcomes)} stack commits, verified {plan.mode}" + (f", absorbed {len(plan.absorbed)} from main" if plan.absorbed else "")
-    return Integration("merged", commit, [], f"stack:{plan.mode}", None, detail, stack_head=plan.result.head,
-                       pr_plan=pr_plan.as_json() if pr_plan else None)
+    if applied:
+        detail += f", {len(applied)} PR commit(s) ported on top"
+    return Integration("merged", commit, [], f"stack:{plan.mode}", None, detail, stack_head=head,
+                       pr_plan=pr_plan.as_json() if pr_plan else None, pr_applied=applied)
 
 
-def track_pr(ctx: "Context", work: Path, args, tag_sha: str, ports: dict):
-    """Consult the tracked upstream PR for this sync. Advisory: it can add a verified `drop` to `ports`, and a
-    review is reported once, but it never blocks the upstream sync and never makes a port."""
-    import fork_pr  # late: fork_pr imports this module
+class PrTracker:
+    """The tracked upstream PR during one stack sync. Advisory except where it is verified and eligible: it never
+    blocks the upstream sync, and it moves no ledger (that happens only after a successful run)."""
 
-    number = args.track_pr
-    options = argparse.Namespace(slug=None, pr_info=args.pr_info, seed_from=args.pr_seed_from,
-                                 ported_head=args.pr_ported_head, scope=args.pr_scope)
-    try:
-        plan = fork_pr.plan_in_work(work, ctx.repo, ctx.upstream, ctx.paths, options, tag_sha, number)
-    except (SyncError, fork_stack.StackError) as error:
-        log(f"PR #{number}: tracking unavailable this run ({error}); syncing without it")
-        return None
-    log(f"PR #{number}: {plan.action}: {plan.reason}")
-    ledger = fork_pr.load_ledger(ctx.paths, number)
-    fork_pr.report_once(ctx.paths, plan, options.slug or fork_pr.slug_of(ctx.upstream), ledger, args.dry_run)
-    if not args.dry_run:
-        ledger.update(last_checked_at=time.time(), last_head=plan.head, last_action=plan.action)
-        fork_pr.save_ledger(ctx.paths, number, ledger)
-    if plan.action == "drop":
-        for old in plan.drop:
-            ports[old] = fork_stack.DROP
-    return plan
+    def __init__(self, ctx: "Context", work: Path, args, tag_sha: str):
+        import fork_pr  # late: fork_pr imports this module
+
+        self.fork_pr, self.ctx, self.work, self.args, self.onto = fork_pr, ctx, work, args, tag_sha
+        self.number = args.track_pr
+        self.options = argparse.Namespace(slug=getattr(args, "pr_slug", None), pr_info=args.pr_info, seed_from=args.pr_seed_from,
+                                          ported_head=args.pr_ported_head, scope=args.pr_scope, config=getattr(args, "pr_config", None))
+        self.slug = self.options.slug or fork_pr.slug_of(ctx.upstream)
+        self.key = f"{self.slug}#{self.number}"
+        self.config = None
+        self.head = ""
+        try:
+            self.info = fork_pr.pr_info(ctx.upstream, self.number, args.pr_info)
+            self.config = fork_pr.load_config(self.options.config, self.key)
+        except SyncError as error:
+            log(f"PR #{self.number}: tracking unavailable this run ({error}); syncing without it")
+            self.info = None
+
+    def plan(self, stack: str | None):
+        try:
+            plan = self.fork_pr.plan_in_work(self.work, self.ctx.repo, self.ctx.upstream, self.ctx.paths, self.options, self.onto, self.number, stack=stack)
+        except (SyncError, fork_stack.StackError) as error:
+            log(f"PR #{self.number}: tracking unavailable this run ({error}); syncing without it")
+            return None
+        log(f"PR #{self.number}: {plan.action}: {plan.reason}")
+        ledger = self.fork_pr.load_ledger(self.ctx.paths, self.number)
+        self.fork_pr.report_once(self.ctx.paths, plan, self.slug, ledger, self.args.dry_run)
+        if not self.args.dry_run and plan.action == "review":
+            self.fork_pr.save_ledger(self.ctx.paths, self.number, ledger)  # only the once-per-problem report marker
+        return plan
+
+    def before_advance(self, stack: str, ports: dict):
+        """A merged (or closed) PR is settled before the advance, because retiring its port changes what is replayed."""
+        if not self.info or self.info.state == "OPEN":
+            return None
+        plan = self.plan(stack)
+        self.head = plan.head if plan else ""
+        if plan and plan.action == "drop":
+            for old in plan.drop:
+                ports[old] = fork_stack.DROP
+        return plan
+
+    def after_advance(self, advanced: str, port: bool):
+        """An open PR is planned against the stack as it now stands on the target; clean new commits are applied on top."""
+        if not self.info:
+            return None, advanced, []
+        plan = self.plan(advanced)
+        self.head = plan.head if plan else ""
+        if not plan or plan.action != "port-incremental" or not port:
+            return plan, advanced, []
+        commits = plan.source["commits"]
+        try:
+            head = self.fork_pr.apply_commits(self.work, advanced, commits, self.config, slug=self.slug, number=self.number, head=plan.head)
+        except (self.fork_pr.PortConflict, SyncError, fork_stack.StackError) as error:
+            detail = f"applying the PR's new commits failed: {error}"
+            log(f"PR #{self.number}: {detail}; syncing without them")
+            self.fork_pr.report_review(self.ctx.paths, self.number, self.slug, plan.head, self.onto, "port-failed", detail,
+                                       list(getattr(error, "files", []) or []), self.args.dry_run)
+            plan.action, plan.reason = "review", detail
+            return plan, advanced, []
+        log(f"PR #{self.number}: ported {len(commits)} PR commit(s) on top of the stack")
+        return plan, head, commits
+
+    def protect_adaptations(self, plan, fork_head: str, dropped: list[str]) -> None:
+        """Retiring a port must not silently replace the fork's own version of a file. Where the merge of main and the
+        target cannot vouch for a path (it conflicts), the path has to be identical to the fork's or accepted in the config."""
+        if plan.mode != "partial" or not self.config:
+            return
+        accepted = [g for entry in self.config.accept_upstream_paths for g in entry["paths"]]
+        candidate = fork_stack.tree_of(self.work, plan.result.head)
+        touched_by_port = {f for old in dropped for f in self.fork_pr.touched(self.work, old)}
+        at_risk = []
+        for path in plan.conflicted:
+            if path not in touched_by_port or any(fnmatch.fnmatch(path, g) for g in accepted):
+                continue
+            ours = git("rev-parse", "-q", "--verify", f"{fork_head}:{path}", cwd=self.work, check=False).stdout.strip()
+            theirs = git("rev-parse", "-q", "--verify", f"{candidate}:{path}", cwd=self.work, check=False).stdout.strip()
+            if ours != theirs:
+                at_risk.append(path)
+        if at_risk:
+            self.fork_pr.report_review(self.ctx.paths, self.number, self.slug, self.head, self.onto, "adaptation-at-merge",
+                                       f"retiring the port would replace the fork's version of {len(at_risk)} file(s) that upstream's merge conflicts "
+                                       "with; accept upstream's version in tracked-prs.json accept_upstream_paths or re-apply the adaptation first",
+                                       at_risk[:30], self.args.dry_run)
+            raise fork_stack.StackError(fork_stack.EX_DIVERGED,
+                                        f"retiring the PR port would lose the fork's version of {len(at_risk)} file(s): {', '.join(at_risk[:6])}")
 
 
 def rehearse_rebase(work: Path, fork_head: str, tag_sha: str, merge_tree: str) -> tuple[str, str | None, str]:
@@ -546,6 +634,19 @@ def cmd_run(ctx: Context, args) -> int:
             assert result.commit
             if not args.no_gate:
                 ok, tail = run_gate(work, result.commit, tag_sha)
+                if not ok and result.pr_applied:
+                    # The tracked PR's new commits ride in this candidate. Do not let them hold the upstream sync back:
+                    # report them once and retry the sync without them.
+                    import fork_pr
+
+                    log(f"gate failed with {len(result.pr_applied)} tracked PR commit(s) applied; retrying without them")
+                    fork_pr.report_review(ctx.paths, args.track_pr, args.pr_slug or fork_pr.slug_of(ctx.upstream), result.pr_plan["head"], tag_sha,
+                                          "gate-failed-with-pr", "the gate failed on the candidate with the PR's new commits applied; "
+                                          "the sync went ahead without them. Gate output (tail):\n" + tail[-800:], result.pr_applied[:10], args.dry_run)
+                    retry_result = integrate_stack(ctx, work, fork_head, tag, tag_sha, args, with_pr_port=False)
+                    if retry_result.kind == "merged":
+                        result = retry_result
+                        ok, tail = run_gate(work, result.commit, tag_sha)
                 if not ok:
                     body = conflict_report(ctx, tag, tag_sha, fork_head, result, tail, "gate failed")
                     return block(ctx, state, tag, "gate", fingerprint, body, args.dry_run)
@@ -553,7 +654,8 @@ def cmd_run(ctx: Context, args) -> int:
             candidate_ref = f"refs/heads/sync/{ctx.channel}/{tag}"
             rebased_ref = f"refs/heads/sync-rebased/{ctx.channel}/{tag}"
             if args.dry_run:
-                print(json.dumps({"tag": tag, "candidate": result.commit, "rebase": result.rebase, "pr_tracking": result.pr_plan}, indent=2))
+                print(json.dumps({"tag": tag, "candidate": result.commit, "rebase": result.rebase, "pr_tracking": result.pr_plan,
+                                  "pr_port": {"applied": result.pr_applied or [], "stack_head": result.stack_head}}, indent=2))
                 return EX_OK
             if args.push:
                 push_new_ref(work, result.commit, candidate_ref)
@@ -566,6 +668,10 @@ def cmd_run(ctx: Context, args) -> int:
             state["handled"][tag]["candidate_ref"] = candidate_ref if args.push else None
             state["blocked"] = None
             save_state(ctx.paths, ctx.channel, state)
+            if args.track_pr and result.pr_plan and (result.pr_plan["action"] != "port-incremental" or result.pr_applied):
+                import fork_pr
+
+                fork_pr.mark_checked(ctx.paths, args.track_pr, result.pr_plan)  # only now: errors never move it
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
 
@@ -656,6 +762,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--stack", action="store_true", help="integrate through the local patch stack (fork_stack.py) instead of a plain merge")
     parser.add_argument("--port", action="append", help="--stack: OLD=NEW, replace a conflicting stack commit with its port")
     parser.add_argument("--track-pr", type=int, help="--stack: also follow this upstream PR (see fork_pr.py): retires a verified-merged port, reports reviews once")
+    parser.add_argument("--pr-port", action="store_true", help="--track-pr: apply the PR's clean new commits on top of the stack, so the candidate and its gate contain them")
+    parser.add_argument("--pr-slug", help="owner/repo the trailers and config are keyed by (default: from the upstream URL)")
+    parser.add_argument("--pr-config", help="tracked exclusions and legacy ports (default: tracked-prs.json beside fork_pr.py)")
     parser.add_argument("--pr-info", help="JSON file standing in for GitHub PR state (offline/tests)")
     parser.add_argument("--pr-seed-from", help="legacy port without trailers: the stack commit")
     parser.add_argument("--pr-ported-head", help="the PR commit the legacy port was cut from")
