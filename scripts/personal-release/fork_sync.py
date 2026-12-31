@@ -329,7 +329,7 @@ def integrate_stack(ctx: "Context", work: Path, fork_head: str, tag: str, tag_sh
     try:
         plan = fork_stack.plan_advance(
             work, stack=stack, synced=synced, onto=tag_sha, main=fork_head, reference=args.reference,
-            ports=ports)
+            ports=ports, adapted=frozenset(getattr(args, "adapted", None) or ()))
         dropped = [old for old, new in ports.items() if new == fork_stack.DROP]
         if tracker and dropped:
             tracker.protect_adaptations(plan, fork_head, dropped)

@@ -142,6 +142,58 @@ class RecordedResolutionTests(cad.CadenceCase):
         self.assertEqual(len(self.problems()), 1, "the conflict that was already reported is not reported again")
         self.assertEqual(self.state()["blocked"]["fingerprint"].count(":"), 2)
 
+    # --- A fork-only file that merges cleanly but calls an API upstream just changed: an adaptation, applied only to the exact inputs ---
+
+    def adaptable_nightly(self, tag=N3):
+        """The fork owns calls.txt (one commit, never touched upstream); upstream moves on elsewhere. The merge is clean."""
+        self.w.fork_commit("calls.txt", "oldApi(x)\n")
+        git(self.w.repo, "fetch", "-q", "origin")
+        with contextlib.redirect_stderr(io.StringIO()):
+            assert fork_stack.main(["build", "--repo", str(self.w.repo), "--base", self.t1, "--tip", "origin/main", "--replace"]) == 0
+        self.nightly(N2)
+        sha = self.nightly(tag, ("elsewhere.txt", "renamed oldApi to newApi\n"))
+        git(self.w.repo, "fetch", "-q", "upstream", "tag", tag)
+        return sha
+
+    def adaptation(self, tag_sha, text="newApi(x)\n", **override):
+        folder = self.res / "set"
+        (folder / "resolved").mkdir(parents=True, exist_ok=True)
+        (folder / "resolved" / "calls.txt.resolved").write_text(text)
+        ours, base, theirs = (git(self.w.repo, "rev-parse", "origin/main:calls.txt"), "", "")
+        entry = {"path": "calls.txt", "ours": ours, "base": base, "theirs": theirs, "merged": ours,
+                 "resolved": git(self.w.repo, "hash-object", "-w", str(folder / "resolved" / "calls.txt.resolved")), **override}
+        (folder / "manifest.json").write_text(json.dumps({"conflicts": [], "adaptations": [entry]}))
+
+    def test_a_recorded_adaptation_changes_a_cleanly_merged_file_and_the_stack_closes_exactly_that_file_visibly(self):
+        sha = self.adaptable_nightly()
+        self.adaptation(sha)
+        log = self.tick("--max-per-run", "5")
+        self.assertIn("1 merged path(s) adapted to upstream's change from recorded inputs: calls.txt", log)
+        self.assertEqual(self.builds(), [N2, N3])
+        self.assertEqual(git(self.w.repo, "show", f"{self.candidate(N3)}:calls.txt"), "newApi(x)")
+        subjects = git(self.w.repo, "log", "--format=%s", "refs/stack/personal").splitlines()
+        self.assertEqual([s for s in subjects if s.startswith("chore(fork): reconcile")], ["chore(fork): reconcile the patch stack with its reference tree"])
+        self.assertIn("calls.txt", git(self.w.repo, "log", "-1", "--format=%b", "refs/stack/personal"))
+
+    def test_an_adaptation_for_other_inputs_is_not_applied_and_the_nightly_builds_as_merged(self):
+        sha = self.adaptable_nightly()
+        self.adaptation(sha, merged="e" * 40)  # written for a merge result that is not this one
+        log = self.tick("--max-per-run", "5")
+        self.assertNotIn("adapted", log)
+        self.assertEqual(git(self.w.repo, "show", f"{self.candidate(N3)}:calls.txt"), "oldApi(x)")
+
+    def test_nothing_but_adapted_paths_may_be_closed_by_the_reconcile_commit(self):
+        sha = self.adaptable_nightly()
+        self.adaptation(sha)
+        # a reference that differs from the replay in a path no adaptation named is still refused
+        tree, _, adapted = resolutions.reference_and_adapted(self.w.repo, git(self.w.repo, "rev-parse", fork_stack.STACK_REF),
+                                                           git(self.w.repo, "rev-parse", fork_stack.SYNCED_REF), git(self.w.repo, "rev-parse", "origin/main"), sha)
+        self.assertEqual(adapted, ["calls.txt"])
+        with self.assertRaises(fork_stack.StackError) as refused:
+            fork_stack.plan_advance(self.w.repo, stack=git(self.w.repo, "rev-parse", fork_stack.STACK_REF), synced=git(self.w.repo, "rev-parse", fork_stack.SYNCED_REF),
+                                    onto=sha, main=git(self.w.repo, "rev-parse", "origin/main"), reference=tree, adapted=frozenset({"somewhere-else.txt"}))
+        self.assertEqual(refused.exception.code, fork_stack.EX_DIVERGED)
+
     def test_the_fingerprint_changes_with_what_is_recorded_and_only_then(self):
         root = self.root / "fp"
         (root / "set").mkdir(parents=True)

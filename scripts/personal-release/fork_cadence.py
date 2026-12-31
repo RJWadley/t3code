@@ -88,12 +88,12 @@ def with_recorded_resolutions(ctx, work: Path, tag: str, tag_sha: str, fork_head
     synced = git("rev-parse", "-q", "--verify", fork_stack.SYNCED_REF, cwd=work, check=False).stdout.strip()
     if not stack or not synced:
         return args
-    tree, notes = resolutions.reference_for(work, stack, synced, fork_head, tag_sha)
+    tree, notes, adapted = resolutions.reference_and_adapted(work, stack, synced, fork_head, tag_sha)
     for note in notes:
         log(f"{tag}: {note}")
     if not tree:
         return args
-    resolved = type(args)(**{**vars(args), "reference": tree})
+    resolved = type(args)(**{**vars(args), "reference": tree, "adapted": adapted})
     return resolved
 
 

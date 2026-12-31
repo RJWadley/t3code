@@ -8,6 +8,12 @@ sides are byte-identical to the recorded ones; if any conflicted path has no exa
 the sync stops and reports which path moved and on which side. When every conflicted path matches, the result is a REFERENCE TREE
 (the merge with each conflicted path replaced by its recorded resolution) that the stack replay must land on exactly, which the
 existing verification then enforces. Unrelated changes on either side do not matter: only the conflicted files' blobs are compared.
+
+A manifest may also carry `adaptations`: a file that merges CLEANLY but no longer builds, because upstream changed an API the fork's own
+code calls (a fork-only file, so no conflict ever flags it). An adaptation is keyed on the three sides AND on `merged`, the blob the clean
+merge produces, and replaces that blob only when all four match. The stack replay cannot reproduce such a change (the commit that adds the
+file replays cleanly with the old calls), so the paths it adapted come back with the reference and the advance may close exactly those, and
+nothing else, with one visible reconcile commit.
 """
 
 from __future__ import annotations
@@ -43,10 +49,10 @@ def fingerprint(root: Path | None = None) -> str:
     return digest.hexdigest()[:12]
 
 
-def entries(root: Path) -> dict[str, list[tuple[dict, Path]]]:
+def entries(root: Path, kind: str = "conflicts") -> dict[str, list[tuple[dict, Path]]]:
     found: dict[str, list[tuple[dict, Path]]] = {}
     for manifest in sorted(root.glob("*/manifest.json")):
-        for entry in json.loads(manifest.read_text())["conflicts"]:
+        for entry in json.loads(manifest.read_text()).get(kind, []):
             found.setdefault(entry["path"], []).append((entry, manifest.parent))
     return found
 
@@ -58,14 +64,33 @@ def blob(work: Path, revision: str, path: str) -> str:
 def reference_for(work: Path, stack: str, synced: str, main: str, onto: str, root: Path | None = None) -> tuple[str | None, list[str]]:
     """(reference tree, notes) for advancing `stack` onto `onto`; the tree is None when there is nothing to resolve or when
     some conflicted path has no resolution recorded for exactly its current inputs (the notes say which and why)."""
+    tree, notes, _ = reference_and_adapted(work, stack, synced, main, onto, root)
+    return tree, notes
+
+
+def reference_and_adapted(work: Path, stack: str, synced: str, main: str, onto: str, root: Path | None = None) -> tuple[str | None, list[str], list[str]]:
+    """`reference_for` plus the paths an adaptation (not a conflict resolution) changed in the reference tree."""
     tree, conflicted, clean = fork_stack.stacked_reference(work, stack, synced, main, onto)
-    if clean:
-        return None, []
-    known = entries(root or directory())
+    folder = root or directory()
+    known, adaptations = entries(folder), entries(folder, "adaptations")
     base = git("merge-base", stack, onto, cwd=work).stdout.strip()
+
+    def sides(path: str) -> dict[str, str]:
+        return {"ours": blob(work, stack, path), "base": blob(work, base, path), "theirs": blob(work, onto, path)}
+
+    adapted: dict[str, tuple[dict, Path]] = {}
+    for path, candidates in adaptations.items():
+        if path in conflicted:
+            continue  # a conflict needs a resolution of its own
+        got, merged = sides(path), blob(work, tree, path)
+        match = [(e, d) for e, d in candidates if merged == e["merged"] and all(got[side] == e[side] for side in got)]
+        if match:
+            adapted[path] = match[0]
+    if clean and not adapted:
+        return None, [], []
     notes, chosen = [], {}
     for path in conflicted:
-        got = {"ours": blob(work, stack, path), "base": blob(work, base, path), "theirs": blob(work, onto, path)}
+        got = sides(path)
         candidates = known.get(path, [])
         if not candidates:
             notes.append(f"{path}: no resolution recorded")
@@ -77,17 +102,22 @@ def reference_for(work: Path, stack: str, synced: str, main: str, onto: str, roo
             moved = sorted({side for e, _ in candidates for side in got if got[side] != e[side]})
             notes.append(f"{path}: recorded resolution is for other inputs (moved: {', '.join(moved)})")
     if notes:
-        return None, notes
+        return None, notes, []
     with tempfile.TemporaryDirectory() as tmp:
         env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
         git("read-tree", tree, cwd=work, env=env)
-        for path, (entry, folder) in chosen.items():
-            written = _hash_object(work, folder / "resolved" / (path + RESOLVED_SUFFIX))
+        for path, (entry, directory_) in [*chosen.items(), *adapted.items()]:
+            written = _hash_object(work, directory_ / "resolved" / (path + RESOLVED_SUFFIX))
             if written != entry["resolved"]:
-                return None, [f"{path}: the recorded resolved file does not match its recorded id"]
+                return None, [f"{path}: the recorded resolved file does not match its recorded id"], []
             mode = git("ls-tree", tree, "--", path, cwd=work).stdout.split()[0]
             git("update-index", "--add", "--cacheinfo", f"{mode},{written},{path}", cwd=work, env=env)
-        return git("write-tree", cwd=work, env=env).stdout.strip(), [f"{len(chosen)} conflicted path(s) resolved from recorded inputs: " + ", ".join(sorted(chosen))]
+        said = []
+        if chosen:
+            said.append(f"{len(chosen)} conflicted path(s) resolved from recorded inputs: " + ", ".join(sorted(chosen)))
+        if adapted:
+            said.append(f"{len(adapted)} merged path(s) adapted to upstream's change from recorded inputs: " + ", ".join(sorted(adapted)))
+        return git("write-tree", cwd=work, env=env).stdout.strip(), said, sorted(adapted)
 
 
 def _hash_object(work: Path, path: Path) -> str:

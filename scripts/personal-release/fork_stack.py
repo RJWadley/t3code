@@ -134,7 +134,8 @@ def unlayer(work: Path, path: str, reference: str, ahead: list[str]) -> bytes | 
     return content
 
 
-def replay(work: Path, commits: list[str], onto: str, reference: str | None, reconcile: bool = False) -> Replay:
+def replay(work: Path, commits: list[str], onto: str, reference: str | None, reconcile: bool = False,
+           adapted: frozenset[str] = frozenset()) -> Replay:
     """Cherry-pick `commits` onto `onto` in order. Conflicted paths come from `reference` (a tree-ish)
     or the replay stops with EX_CONFLICT and the clone is reset."""
     git("checkout", "--quiet", "--detach", onto, cwd=work)
@@ -182,6 +183,9 @@ def replay(work: Path, commits: list[str], onto: str, reference: str | None, rec
     if reference is not None:
         out.residual = git("diff", "--name-only", out.head, reference, cwd=work).stdout.split()
         if out.residual:
+            # Paths a recorded adaptation changed cannot be replayed (their commit applies cleanly with the old calls): they, and
+            # only they, may be closed by the visible reconcile commit without asking for --reconcile.
+            reconcile = reconcile or set(out.residual) <= adapted
             if not reconcile:
                 raise StackError(EX_DIVERGED, f"stack tree differs from the reference in {len(out.residual)} files: {', '.join(out.residual[:10])}")
             tree = tree_of(work, reference)
@@ -308,7 +312,8 @@ def equivalent_synced(work: Path, stack: str, synced: str, main: str) -> str:
 
 
 def plan_advance(work: Path, *, stack: str, synced: str | None, onto: str, main: str | None,
-                 reference: str | None = None, reconcile: bool = False, ports: dict[str, str] | None = None) -> Advance:
+                 reference: str | None = None, reconcile: bool = False, ports: dict[str, str] | None = None,
+                 adapted: frozenset[str] = frozenset()) -> Advance:
     base = git("merge-base", stack, onto, cwd=work).stdout.strip()
     commits = apply_ports(work, git("rev-list", "--reverse", "--topo-order", "--no-merges", f"{base}..{stack}", cwd=work).stdout.split(), ports or {})
     absorbed: list[str] = []
@@ -331,7 +336,7 @@ def plan_advance(work: Path, *, stack: str, synced: str | None, onto: str, main:
             exact, mode = tree, "exact"
         else:
             mode, merge_tree = "partial", tree
-    result = replay(work, commits, onto, exact, reconcile)
+    result = replay(work, commits, onto, exact, reconcile, adapted)
     if mode == "partial":
         stray = sorted(set(git("diff", "--name-only", result.head, merge_tree, cwd=work).stdout.split()) - set(conflicted))
         if stray:
