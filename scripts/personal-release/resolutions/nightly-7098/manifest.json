@@ -1,0 +1,80 @@
+{
+  "description": "nightly 7098 (48bdf8192613) on the stack of the 7085 candidate, main e68e0634d14: upstream's QueuedPill replaces the agents status pills, scheduled-task worktrees honour newWorktreesStartFromOrigin, stored prompt text shows a raw DEL, and a pending steer is labelled unread again; each meets the fork's Lead screens, default-branch delegation worktree, lead quoting and delivery notes. Both sides kept. agentContextBudget.json holds the sizes the budget test measures on the merged tree.",
+  "fork_main": "e68e0634d14",
+  "upstream_target": "48bdf8192613d0d2a3cd38bbfb4932bb9c24c8bc",
+  "merge_base": "5a1954c53ddeef6918a20f1e4c3a48522a67157d",
+  "conflicts": [
+    {
+      "path": "apps/mobile/src/features/threads/ThreadAgentsSheet.tsx",
+      "ours": "a7c57bea6f81b35fa49133ab037e64654afbe6c6",
+      "base": "a3e4ee12daaa20c905a17962a1d643095bccf900",
+      "theirs": "899b709f5e9f38a49f5255c641cff501849cb1c0",
+      "resolved": "8955e3928f8c42bd017caefe968608af9283218d"
+    },
+    {
+      "path": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
+      "ours": "f2e5c52560832fea89e46b0d6dd1a4b259f63bcc",
+      "base": "38f3864f23af47f510ef21de726dd3a4101c1765",
+      "theirs": "a091a6e7da11c0501c9d82175b20af9a5a075160",
+      "resolved": "e43460f4dd92d8d63f814dcdd18695b4ee4da92d"
+    },
+    {
+      "path": "apps/mobile-nitro/src/features/thread/ThreadScreen.tsx",
+      "ours": "fa2a86d48dff7370b1a88c2b2354159280ffc33e",
+      "base": "8350439f50bbef51390fbe475b2f13e8ec723ff7",
+      "theirs": "5fb601539b3651e2872ff681d78c3dbd09bf259f",
+      "resolved": "3d6512a401aef43e314085201ca1cfb0ce57ff84"
+    },
+    {
+      "path": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "ours": "ce1542425033473a6d29b3c8b3fa6b11f52aa437",
+      "base": "d1ce5dbefc723cb04bb72bcf148bf3f5e27aa0da",
+      "theirs": "96232f9366d5fbdbe2adb34ab3367bbfc40273d2",
+      "resolved": "2e174bdc2a00cb8129ff24059c4da13bf571ffbf"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ContextHandoffDelivery.ts",
+      "ours": "aa4f56536ec5e59a77046b7960e12cb3f9e83052",
+      "base": "3b163e618a59312b305f0b3f9eed0561e5dce9bd",
+      "theirs": "0c9a2ef751cd287fd92f8b6ea04d8ce68a609f6b",
+      "resolved": "a96c96fd553685eec2c527505046d86fa8da2b13"
+    },
+    {
+      "path": "apps/server/src/provider/agentContextBudget.json",
+      "ours": "e4ab3a1212545c530c9467f79a74a8152c701f5a",
+      "base": "8bc9630d56a5875b6ad05b12989088b485c14895",
+      "theirs": "05aa92525a37a133de5b3fa80bc7779b1b16741f",
+      "resolved": "fd6b3f8f98d293d26721e7c44de464d47e0229af"
+    },
+    {
+      "path": "packages/client-runtime/src/userMessage.test.ts",
+      "ours": "cce5c177c8c89d7e4d34dc444c4b910b107cc051",
+      "base": "378ea3a0d140967f11c39ec35972a8dbd32f6e16",
+      "theirs": "a5ca01e050b411d883145125dfaa0c6b0d71329c",
+      "resolved": "0fcae9c52a16e00fdf1a31fd6fae042d3b7ca825"
+    },
+    {
+      "path": "packages/client-runtime/src/userMessage.ts",
+      "ours": "aabd792200617247dd719974bf55374a9f5b6f7c",
+      "base": "045302cacb5e998c52348c788b0c0f7d18ea045a",
+      "theirs": "cc52f606c488f53c521aca8a36ff711e10cfb199",
+      "resolved": "924d5902de8969f594383f82f6dd0410f2859a57"
+    }
+  ],
+  "adaptations": [
+    {
+      "path": "apps/mobile-nitro/src/features/thread/ThreadAgentsScreen.tsx",
+      "ours": "18021d830533530248a696953d09247d12fc18a0",
+      "base": "d33371eaf810b272447451536efd1dc94473bc80",
+      "theirs": "391a34d5b7d983eeccbbb40bfacea1f5920a55f8",
+      "merged": "f6f19f4636c615f55825b08aad0a65ffbe06c734",
+      "resolved": "0d094e162d45deb150864682dc00c3307aabdf21",
+      "requires": {
+        "apps/mobile-nitro/src/ui/Icon.tsx": "c5a8e6c5bec85ec297965432b8baed53cf2c6651",
+        "apps/mobile-nitro/src/ui/Pressable.tsx": "03cf27c84810ca43b7d9bf9c7548d70cb7fc208b"
+      },
+      "retire_with": "pingdotgg/t3code#67294",
+      "why": "upstream 7098 removed the status pills from this screen and, with them, its Icon and Pressable imports; the fork's pull request row and agents button (Lead screens) still use both"
+    }
+  ]
+}
