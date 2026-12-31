@@ -19,8 +19,9 @@ import {
   reconciledV2PreviewHistory,
   reconcileV2PreviewMigration,
 } from "./reconcileV2PreviewMigration.ts";
+import { forkMigrations, runtimeMigrationId, withForkMigrations } from "./MigrationsFork.ts";
 
-const migrationEntries = [
+const upstreamMigrationEntries = [
   [1, "OrchestrationEvents", () => import("./Migrations/001_OrchestrationEvents.ts")],
   [
     2,
@@ -549,8 +550,11 @@ const migrationEntries = [
   ],
   [190, "LaunchNotices", () => import("./Migrations/190_LaunchNotices.ts")],
   [191, "SubagentThreadIndex", () => import("./Migrations/191_SubagentThreadIndex.ts")],
-  [192, "ContextMilestones", () => import("./Migrations/192_ContextMilestones.ts")],
 ] as const;
+
+// Upstream's migrations keep the ids upstream gives them above; a database records the ids that
+// MigrationsFork.ts assigns once the fork's own migrations are in place.
+const migrationEntries = withForkMigrations(upstreamMigrationEntries, forkMigrations);
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
 
@@ -735,12 +739,17 @@ export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
 const run = Migrator.make({});
 
 export interface RunMigrationsOptions {
+  /** An upstream migration id, as upstream's tests write it; the fork's own migrations are numbered between. */
   readonly toMigrationInclusive?: number | undefined;
 }
 
 export const runMigrations = Effect.fn("runMigrations")(function* ({
-  toMigrationInclusive,
+  toMigrationInclusive: toUpstreamMigrationInclusive,
 }: RunMigrationsOptions = {}) {
+  const toMigrationInclusive =
+    toUpstreamMigrationInclusive === undefined
+      ? undefined
+      : runtimeMigrationId(toUpstreamMigrationInclusive);
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
   const { latest: latestRecordedId, preview } = yield* checkMigrations(toMigrationInclusive);
   // The desktop waits past its readiness budget until the finished line follows this one.

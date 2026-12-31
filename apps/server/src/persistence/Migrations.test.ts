@@ -21,6 +21,7 @@ import {
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
+import { runtimeMigrationId } from "./MigrationsFork.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
 const newerMigrationId = BUILD_MIGRATION_HEAD + 1;
@@ -342,10 +343,19 @@ it.effect("registers every migration file", () =>
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const dir = path.join(import.meta.dirname, "Migrations");
-    const files = (yield* fs.readDirectory(dir)).flatMap((name) => {
-      const match = /^(\d+)_(\w+)\.ts$/.exec(name);
-      return match ? [[Number(match[1]), match[2]] as const] : [];
-    });
+    const named = (names: ReadonlyArray<string>, runtimeId: (id: number) => number) =>
+      names.flatMap((name) => {
+        const match = /^(\d+)_(\w+)\.ts$/.exec(name);
+        return match ? [[runtimeId(Number(match[1])), match[2]] as const] : [];
+      });
+    // Upstream's files keep upstream's numbers; the fork's files carry the ids a database records.
+    const files = [
+      ...named(yield* fs.readDirectory(dir), runtimeMigrationId),
+      ...named(
+        yield* fs.readDirectory(path.join(import.meta.dirname, "MigrationsFork")),
+        (id) => id,
+      ),
+    ];
     assert.deepStrictEqual(
       files.toSorted(([a], [b]) => a - b),
       migrationManifest,

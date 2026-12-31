@@ -14,6 +14,7 @@ import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
+import { runtimeMigrationId, upstreamMigrationId } from "./MigrationsFork.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
 const makeRecordingSqliteClientLayer = () => {
@@ -138,8 +139,10 @@ const layerT3Home = ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-c
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig", (it) => {
   it.effect("does not migrate a T3 home a running server owns", () =>
     Effect.gen(function* () {
-      const recorded = BUILD_MIGRATION_HEAD - 1;
-      yield* migrateTo(recorded);
+      // A fork migration has no upstream id to stop at, so stop at the newest upstream one before the head.
+      const behind = upstreamMigrationId(BUILD_MIGRATION_HEAD - 1);
+      const recorded = runtimeMigrationId(behind);
+      yield* migrateTo(behind);
       yield* ownT3Home();
 
       const opened = yield* Effect.void.pipe(

@@ -16,6 +16,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import serverPackageJson from "../apps/server/package.json" with { type: "json" };
+import { runtimeMigrationHead } from "../apps/server/src/persistence/MigrationsFork.ts";
 
 import { windowsSystemTar } from "./lib/windows-tar.ts";
 
@@ -59,7 +60,8 @@ const latestServerMigrationId = Effect.fn("latestServerMigrationId")(function* (
     const id = /^(\d+)_\w+\.ts$/.exec(name)?.[1];
     return id === undefined ? [] : [Number(id)];
   });
-  return Math.max(0, ...ids);
+  // A database records the fork's numbering, which MigrationsFork.ts applies to these file names.
+  return runtimeMigrationHead(Math.max(0, ...ids));
 });
 
 export const buildNpmLauncher = Effect.fn("buildNpmLauncher")(function* (input: {
