@@ -31,15 +31,11 @@
       ],
       "adaptations": [
         {
-          "paths": [
-            "apps/server/src/peer/handoff/ThreadHandoff.ts"
-          ],
+          "paths": ["apps/server/src/peer/handoff/ThreadHandoff.ts"],
           "reason": "Keeps the fork's destination-aware sender and title handling (the personal handoff feature) while taking the PR's captain-aware message selection."
         },
         {
-          "paths": [
-            "packages/provider-core/src/server/runtimeInstructions.ts"
-          ],
+          "paths": ["packages/provider-core/src/server/runtimeInstructions.ts"],
           "reason": "Keeps the fork's current pull request wording and takes only the PR's sentence that lets a captain's threads watch."
         },
         {
@@ -58,9 +54,7 @@
           "reason": "The fork's context-reminder story and budget expect the PR's new brief wording for agent messages; the Muse fixtures follow the combined text."
         },
         {
-          "paths": [
-            "docs/user/subagents.md"
-          ],
+          "paths": ["docs/user/subagents.md"],
           "reason": "Left as on the fork: the fork's nightly merge emptied the file and the PR no longer has a Captains section there."
         }
       ],
