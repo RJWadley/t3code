@@ -445,6 +445,26 @@ class PrTracker:
                                         f"retiring the PR port would lose the fork's version of {len(at_risk)} file(s): {', '.join(at_risk[:6])}")
 
 
+def store_candidate(ctx: "Context", work: Path, tag: str, tag_sha: str, fork_head: str, result: Integration, args) -> dict:
+    """Keep a candidate where its build can find it: a local ref that is never pushed, plus the context the release notes need.
+
+    The candidate's tree is what every build target reproduces (see release_source.py); nothing about it becomes public."""
+    fork_stack.publish(ctx.repo, work, result.commit, f"refs/stack/candidates/{tag}", True)
+    context = {"tag": tag, "upstream": tag_sha, "candidate": result.commit, "stack_head": result.stack_head or "", "fork": fork_head,
+               "tree": fork_stack.tree_of(work, result.commit), "pr": None}
+    if getattr(args, "track_pr", None) and result.pr_plan:
+        import fork_pr
+
+        slug = getattr(args, "pr_slug", None) or fork_pr.slug_of(ctx.upstream)
+        context["pr"] = {"number": args.track_pr, "key": f"{slug}#{args.track_pr}", "plan": result.pr_plan, "applied": result.pr_applied or []}
+    path = ctx.paths.root / "context" / f"{tag}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(context, indent=2, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+    return {"candidate": result.commit, "tree": context["tree"], "stack_head": result.stack_head, "context": str(path)}
+
+
 def rehearse_rebase(work: Path, fork_head: str, tag_sha: str, merge_tree: str) -> tuple[str, str | None, str]:
     """Replay the fork's own commits onto the tag with a private rerere cache; always leaves the clone clean."""
     base = git("merge-base", fork_head, tag_sha, cwd=work).stdout.strip()
@@ -585,8 +605,10 @@ def conflict_report(ctx: Context, tag: str, tag_sha: str, fork_head: str, result
 
 
 def cmd_run(ctx: Context, args) -> int:
-    if args.stack and args.build and not args.push:
-        raise SyncError(EX_USAGE, "--stack --build needs --push: the build starts from the published candidate")
+    if getattr(args, "each", False):
+        import fork_cadence  # late: it imports this module
+
+        return fork_cadence.cadence(ctx, args)
     with Lock(ctx.paths.lock()):
         tags = channel_tags(ctx.channel, ctx.upstream)
         state = load_state(ctx.paths, ctx.channel)
@@ -661,10 +683,13 @@ def cmd_run(ctx: Context, args) -> int:
                 push_new_ref(work, result.commit, candidate_ref)
                 if result.rebase == "equivalent" and result.rebase_commit:
                     push_new_ref(work, result.rebase_commit, rebased_ref)
+            kept = {}
             if result.stack_head:
                 # local, never-pushed refs: the advanced stack and the main it absorbed
                 fork_stack.store_refs(ctx.repo, work, result.stack_head, fork_head)
+                kept = store_candidate(ctx, work, tag, tag_sha, fork_head, result, args)
             superseded(state, tags, tag, "published" if args.push else "verified", tag_sha, fork_head, result)
+            state["handled"][tag].update(kept)
             state["handled"][tag]["candidate_ref"] = candidate_ref if args.push else None
             state["blocked"] = None
             save_state(ctx.paths, ctx.channel, state)
@@ -678,15 +703,55 @@ def cmd_run(ctx: Context, args) -> int:
         return build_and_record(ctx, state, tag) if args.build else EX_OK
 
 
-def build_and_record(ctx: Context, state: dict, tag: str) -> int:
-    """Hand the tag to the release build once; a failed build is retried by the next run."""
-    code = start_build(ctx, tag)
-    if code == 0:
-        state["handled"][tag]["built"] = True
+def feed_source_path() -> Path:
+    return Path(os.environ.get("T3_FORK_SYNC_FEED_SOURCE") or Path.home() / ".local/share/t3-personal/feed/source.txt")
+
+
+def pinned_problem(ctx: "Context", entry: dict) -> tuple[str | None, str | None]:
+    """After a build of a candidate: does the feed's signed source.txt name exactly that candidate's source? (problem, version)"""
+    import release_source
+
+    path = feed_source_path()
+    if not path.exists():
+        return f"the feed has no source.txt after the build ({path})", None
+    try:
+        pinned = release_source.parse_source(path.read_text())
+    except release_source.PinError as error:
+        return str(error), None
+    fork = git("rev-list", "--parents", "-n", "1", entry["candidate"], cwd=ctx.repo).stdout.split()[1]
+    for name, expected in (("upstream", entry["sha"]), ("tree", entry["tree"]), ("fork", fork)):
+        if pinned[name] != expected:
+            return f"the built source pins {name} {pinned[name][:12]} but the candidate is {expected[:12]}", None
+    return None, pinned["version"]
+
+
+def build_and_record(ctx: Context, state: dict, tag: str, backoff: bool = False) -> int:
+    """Hand the tag to the release build once. A failure is recorded (attempts, error, when to try again) and reported on
+    the first attempt and every third after; success requires the build to have pinned exactly the candidate."""
+    entry = state["handled"][tag]
+    code = start_build(ctx, tag, entry)
+    problem, version = (None, None)
+    if code == 0 and entry.get("candidate") and entry.get("context"):
+        problem, version = pinned_problem(ctx, entry)
+    if code == 0 and not problem:
+        entry.update(built=True, attempts=0, retry_after=0, last_error=None)
+        if version:
+            entry["version"] = version
         save_state(ctx.paths, ctx.channel, state)
-    else:
-        log(f"{tag}: build exited {code}; the next run will retry it")
-    return code
+        return 0
+    entry["attempts"] = entry.get("attempts", 0) + 1
+    entry["last_error"] = problem or f"build exited {code}"
+    if backoff:
+        entry["retry_after"] = time.time() + min(900 * 2 ** (entry["attempts"] - 1), 21600)
+    save_state(ctx.paths, ctx.channel, state)
+    log(f"{tag}: {entry['last_error']}; the next run will retry it (attempt {entry['attempts']})")
+    if entry["attempts"] == 1 or entry["attempts"] % 3 == 0:
+        body = (f"# Release build failed: {tag}\n\n- channel: `{ctx.channel}`\n- attempt: {entry['attempts']}\n- error: {entry['last_error']}\n"
+                f"- candidate: `{entry.get('candidate', 'none')}` (local, never pushed)\n- time: {now()}\n\n"
+                "Nothing was published for this tag and no later nightly will be built until it succeeds. "
+                "The next run retries it" + (" after a backoff." if backoff else ".") + "\n")
+        notify(write_report(ctx.paths, ctx.channel, tag, "build", body))
+    return code or 1
 
 
 def superseded(state: dict, tags: list[tuple[str, str]], tag: str, status: str, sha: str, fork_head: str, result: Integration | None) -> None:
@@ -714,11 +779,13 @@ def push_new_ref(work: Path, commit: str, ref: str) -> None:
     retry(lambda: git("push", "--quiet", "origin", f"{commit}:{ref}", cwd=work))
 
 
-def start_build(ctx: Context, tag: str) -> int:
+def start_build(ctx: Context, tag: str, entry: dict | None = None) -> int:
     script = Path(os.environ.get("T3_FORK_SYNC_BUILD_SCRIPT") or ctx.repo / "scripts/personal-release/nightly.sh")
     env = {**os.environ, "T3_PERSONAL_UPSTREAM_TAG": tag}
-    if ctx.stack:  # the candidate holds the verified result; the build must not merge the tag into main itself
-        env["T3_PERSONAL_FORK_REF"] = f"refs/heads/sync/{ctx.channel}/{tag}"
+    if entry and entry.get("candidate") and entry.get("context"):
+        # The verified candidate, local and never pushed: the build must not merge the tag into main itself.
+        env["T3_PERSONAL_CANDIDATE"] = entry["candidate"]
+        env["T3_PERSONAL_RELEASE_CONTEXT"] = entry["context"]
     log(f"handing {tag} to nightly.sh (it keeps its own build lock and skips a release it already built)")
     return subprocess.run(["bash", str(script)], env=env).returncode
 
@@ -759,6 +826,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--build", action="store_true", help="after success, hand the tag to nightly.sh")
     parser.add_argument("--retry", action="store_true", help="recheck a blocked tag even if nothing changed")
     parser.add_argument("--no-gate", action="store_true")
+    parser.add_argument("--each", action="store_true", help="--stack: handle EVERY published tag in order (durable catch-up), one build per tag, never pushing; see fork_cadence.py")
+    parser.add_argument("--max-per-run", type=int, default=3, help="--each: at most this many tags per run; the rest wait for the next tick")
+    parser.add_argument("--baseline", help="--each: the newest tag already covered; later tags are the ones to build (default: the newest tag main contains)")
     parser.add_argument("--stack", action="store_true", help="integrate through the local patch stack (fork_stack.py) instead of a plain merge")
     parser.add_argument("--port", action="append", help="--stack: OLD=NEW, replace a conflicting stack commit with its port")
     parser.add_argument("--track-pr", type=int, help="--stack: also follow this upstream PR (see fork_pr.py): retires a verified-merged port, reports reviews once")

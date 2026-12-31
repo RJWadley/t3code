@@ -150,21 +150,24 @@ class StackSyncTests(unittest.TestCase):
         self.assertIn("outside its conflicts", notified.call_args.args[0].read_text())
         self.assertEqual([r for r in w.fork_refs() if "sync/" in r], [])
 
-    def test_stack_mode_needs_a_stack_and_a_push_for_builds(self):
+    def test_stack_mode_needs_a_stack(self):
         git(self.w.repo, "update-ref", "-d", fork_stack.STACK_REF)
         self.w.upstream_commit("up.txt", "two\n", tag=T2)
         self.w.sync("--stack", "--push", expect=sync.EX_ERROR)
-        self.w.sync("--stack", "--build", expect=sync.EX_USAGE)
 
-    def test_stack_build_starts_from_the_candidate_not_from_main(self):
-        self.w.upstream_commit("up.txt", "two\n", tag=T2)
+    def test_stack_build_is_handed_the_local_candidate_not_main_and_needs_no_push(self):
+        t2 = self.w.upstream_commit("up.txt", "two\n", tag=T2)
         log = self.w.root / "env.log"
         script = self.w.root / "build.sh"
-        script.write_text(f'#!/bin/bash\necho "$T3_PERSONAL_UPSTREAM_TAG $T3_PERSONAL_FORK_REF" >> {log}\n')
+        script.write_text(f'#!/bin/bash\necho "$T3_PERSONAL_UPSTREAM_TAG $T3_PERSONAL_CANDIDATE $(basename "$T3_PERSONAL_RELEASE_CONTEXT")" >> {log}\n'
+                          f'exit 1\n')  # a failing build: the point here is only what it is handed
         with patch.dict(os.environ, {"T3_FORK_SYNC_BUILD_SCRIPT": str(script)}):
-            self.w.sync("--stack", "--push", "--build")
-        self.assertEqual(log.read_text().split(), [T2, f"refs/heads/sync/nightly/{T2}"])
-        self.assertTrue(self.w.load_state()["handled"][T2]["built"])
+            self.w.sync("--stack", "--build", expect=1)  # note: no --push
+        tag, candidate, context = log.read_text().split()
+        self.assertEqual((tag, context), (T2, f"{T2}.json"))
+        self.assertEqual(git(self.w.repo, "rev-parse", f"refs/stack/candidates/{T2}"), candidate)
+        self.assertEqual(git(self.w.repo, "rev-list", "--parents", "-n", "1", candidate).split()[1:], [self.w.fork_main(), t2])
+        self.assertEqual([r for r in self.w.fork_refs() if "sync/" in r], [], "a build does not publish the candidate")
 
     def test_plain_mode_is_untouched_by_the_stack_option_existing(self):
         self.w.upstream_commit("up.txt", "two\n", tag=T2)

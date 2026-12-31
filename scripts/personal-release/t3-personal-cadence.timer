@@ -1,0 +1,14 @@
+[Unit]
+Description=T3 private updates: look for newly published upstream nightlies
+
+[Timer]
+# A tick with nothing new is a couple of ls-remote calls. Change the cadence with a drop-in (systemctl --user edit):
+#   [Timer]
+#   OnCalendar=
+#   OnCalendar=*:0/5
+OnCalendar=*:0/10
+RandomizedDelaySec=60
+Persistent=true
+
+[Install]
+WantedBy=timers.target

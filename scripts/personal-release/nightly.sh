@@ -7,6 +7,12 @@ export CI=1
 export SSH_AUTH_SOCK="$HOME/.ssh/wsl2-ssh-agent.sock"
 source "$root/feed.env"
 export T3_PERSONAL_FEED_URL
+# Once the per-nightly cadence owns the builds (the marker is the cutover), only it may build, and it always says
+# which candidate to build: a bare run would make a second, competing release of the same upstream.
+if [[ -e "$root/cadence-owns-builds" && -z "${T3_PERSONAL_CANDIDATE:-}" ]]; then
+  echo "nightly: the per-nightly cadence owns builds (remove $root/cadence-owns-builds to run this by hand)" >&2
+  exit 0
+fi
 exec 9>"$root/build.lock"
 flock -n 9 || exit 0
 repo="$HOME/Projects/t3code-personal"
@@ -25,7 +31,15 @@ fi
 # fork_sync.py --stack publishes a verified candidate and builds from it instead of main.
 fork_ref="${T3_PERSONAL_FORK_REF:-refs/heads/main}"
 [[ "$fork_ref" =~ ^refs/heads/[A-Za-z0-9._/-]+$ ]]
-ref=$(git -C "$repo" ls-remote origin "$fork_ref" | cut -f1)
+candidate="${T3_PERSONAL_CANDIDATE:-}"
+if [[ -n "$candidate" ]]; then
+  # A candidate made by fork_sync.py (local, never pushed). Fork is its first parent: the public main it was built from,
+  # not whatever main is now, so the patch can never undo commits that landed since.
+  [[ "$candidate" =~ ^[0-9a-f]{40}$ && -n "${T3_PERSONAL_UPSTREAM_TAG:-}" ]]
+  ref=$(git -C "$repo" rev-list --parents -n 1 "$candidate" | cut -d' ' -f2)
+else
+  ref=$(git -C "$repo" ls-remote origin "$fork_ref" | cut -f1)
+fi
 upstream=$(git -C "$repo" remote get-url upstream)
 if [[ -n "${T3_PERSONAL_UPSTREAM_TAG:-}" ]]; then
   # fork_sync.py picked an exact tag (any channel it follows): build that one, not the newest nightly.
@@ -42,23 +56,37 @@ git clone --quiet --local --no-checkout "$repo" "$work/src"
 cd "$work/src"
 git remote set-url origin "$(git -C "$repo" remote get-url origin)"
 git fetch --no-tags origin "$fork_ref"
+remote_tip=$(git rev-parse 'FETCH_HEAD^{commit}')
 git sparse-checkout set --no-cone '/*' '!/.repos/'
-git checkout --detach "$ref"
+git checkout --detach "${candidate:-$ref}"
 git fetch --no-tags "$upstream" "$tag"
 target=$(git rev-parse 'FETCH_HEAD^{commit}')
-if grep -qx "Fork $ref" "$root/feed/source.txt" && grep -qx "Upstream $target" "$root/feed/source.txt"; then
+if [[ -n "$candidate" ]]; then
+  # Fork must be a commit the Mac can fetch from the fork remote: an ancestor of the remote main just fetched.
+  git merge-base --is-ancestor "$ref" "$remote_tip" || { echo "nightly: Fork $ref is not on the fork remote, so the Mac could not fetch it" >&2; exit 1; }
+  git merge-base --is-ancestor "$target" HEAD
+  want_tree=$(git rev-parse 'HEAD^{tree}')
+  if grep -qsx "Fork $ref" "$root/feed/source.txt" && grep -qsx "Upstream $target" "$root/feed/source.txt" && grep -qsx "Tree $want_tree" "$root/feed/source.txt"; then
+    echo "Already current"; exit 0
+  fi
+elif grep -qx "Fork $ref" "$root/feed/source.txt" && grep -qx "Upstream $target" "$root/feed/source.txt"; then
   echo "Already current"; exit 0
 fi
 # The fork takes upstream with ordinary merges, so keep to that here: a rebase would replay every
 # fork commit again and drop the conflict resolutions the fork's merge commits already hold. A
 # tag the fork already contains needs nothing; a newer one is merged in this clone only.
-if ! git merge-base --is-ancestor "$target" HEAD; then
+if [[ -z "$candidate" ]] && ! git merge-base --is-ancestor "$target" HEAD; then
   git -c user.name=local-build -c user.email=local@localhost merge --no-edit "$target"
 fi
 out="$work/output"
 mkdir -p "$out/pc" "$out/android"
-printf 'Fork %s\nUpstream %s\nTree %s\nVersion %s\n' "$ref" "$target" "$(git rev-parse 'HEAD^{tree}')" "$version" > "$out/source.txt"
-git diff --binary --no-renames "$ref" HEAD > "$out/rebase.patch"
+if [[ -n "$candidate" ]]; then
+  # One pin for every target: source.txt + rebase.patch, replayed here the way the Mac will replay it.
+  python3 -B "$scripts/release_source.py" pin --repo "$PWD" --candidate "$candidate" --upstream "$target" --version "$version" --out "$out" >/dev/null
+else
+  printf 'Fork %s\nUpstream %s\nTree %s\nVersion %s\n' "$ref" "$target" "$(git rev-parse 'HEAD^{tree}')" "$version" > "$out/source.txt"
+  git diff --binary --no-renames "$ref" HEAD > "$out/rebase.patch"
+fi
 cp .env.example .env
 # The timer's environment is minimal: use the repo's pinned Node and Vite+ (which fetches the
 # pinned pnpm), not whatever pnpm is first on PATH, and fail now rather than after the Android
@@ -71,6 +99,12 @@ bash "$scripts/build-android.sh" "$version" "$out/android"
 # The Android build writes only untracked output; the PC build rewrites tracked feed addresses itself.
 git diff --quiet || { echo "nightly: the Android build changed tracked files" >&2; exit 1; }
 bash "$scripts/build-pc.sh" "$version" "$out/pc"
+if [[ -n "${T3_PERSONAL_RELEASE_CONTEXT:-}" ]]; then
+  # Notes for this exact source, compared with the previous SUCCESSFUL publication (the ledger), then into the manifest.
+  python3 -B "$scripts/release_notes.py" generate --repo "$PWD" --context "$T3_PERSONAL_RELEASE_CONTEXT" --version "$version" \
+    --stage "$out" --ledger "$root/releases.json" --config "$scripts/tracked-prs.json" >/dev/null
+  python3 -B "$scripts/release_notes.py" inject --stage "$out" --latest "$out/pc/latest.yml"
+fi
 mkdir -p "$root/stage"
 test ! -e "$root/stage/$version"
 mv "$out" "$root/stage/$version"
