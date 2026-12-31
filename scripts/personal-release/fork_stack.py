@@ -2,8 +2,8 @@
 """Keep the fork's own commits as one linear patch stack on top of an upstream commit.
 
     fork_stack.py build   --base <upstream-commit> --tip <merged-rev>     one-time: linearize history
-    fork_stack.py advance --onto <upstream-rev> [--main <rev>] [--reference <tree-ish>]
-    fork_stack.py join    --main <rev>                                    fast-forwardable commit for main
+    fork_stack.py advance --onto <upstream-rev> [--main <rev>] [--reference <tree-ish>] [--port OLD=NEW]
+    fork_stack.py join    --main <rev> --target <upstream-rev>            fast-forwardable commit for main
     fork_stack.py status
 
 Everything is local. The stack lives in `refs/stack/personal` (outside refs/heads and refs/tags, so
@@ -15,10 +15,17 @@ was resolved by hand. The tree that merge produced is the known answer, so a con
 resolved from the reference and the whole stack must then land on EXACTLY that tree. A stack whose final
 tree differs from the reference is refused (or, with --reconcile, closed by one visible commit).
 
-`join` is how a stack reaches public main without rewriting it: a commit whose tree is the stack tip's
-tree and whose parents are (main, stack tip). It is a plain fast-forward of main, adds no ref, and keeps
-every earlier commit reachable. The next `advance --main` picks up commits that landed on main after the
-last join and replays them at the top of the stack, so nothing a person pushed is lost.
+`join` is how a verified stack reaches public main without rewriting it and without publishing the stack:
+a commit whose tree is the stack tip's tree and whose parents are (previous main, the exact upstream target).
+It is an ordinary upstream merge as far as public history can tell, a plain fast-forward of main that adds
+no ref. The stack's own commits are never parents, so their ids never become public ancestors (make_join
+fails closed if anything but the join itself would be new). The next `advance --main` replays commits that
+landed on main after the last sync at the top of the stack, so nothing a person pushed is lost.
+
+A conflicting commit can be replaced by its port, a regular feature commit written against the new upstream
+(`--port OLD=NEW`). The stack keeps the exact upstream base and simply carries the port from then on.
+With a port there is no merge to equal, so the result is verified against the merge of main and the target:
+it may differ from it only in the paths that merge reports as conflicted.
 
 Replays are deterministic: each replayed commit keeps its author, author date, message and original
 committer identity/date, so the same inputs always give the same commit ids.
@@ -45,6 +52,8 @@ SYNCED_REF = "refs/stack/synced"  # the main commit the stack is known to be equ
 
 
 class StackError(Exception):
+    files: list[str] = []
+
     def __init__(self, code: int, message: str):
         super().__init__(message)
         self.code = code
@@ -114,7 +123,9 @@ def replay(work: Path, commits: list[str], onto: str, reference: str | None, rec
         if reference is None:
             git("cherry-pick", "--abort", cwd=work, check=False)
             git("reset", "--quiet", "--hard", cwd=work, check=False)
-            raise StackError(EX_CONFLICT, f"{commit[:12]} ({subject}) conflicts on {len(files)} files: {', '.join(files[:10])}")
+            error = StackError(EX_CONFLICT, f"{commit[:12]} ({subject}) conflicts on {len(files)} files: {', '.join(files[:10])}")
+            error.files = files
+            raise error
         later = set().union(*(touched(work, c) for c in commits[index + 1:])) if commits[index + 1:] else set()
         for path in files:
             if git("cat-file", "-e", f"{reference}:{path}", cwd=work, check=False).returncode == 0:
@@ -169,6 +180,131 @@ def report(result: Replay, base: str) -> None:
     log(f"{len(result.outcomes)} commits: {ok} clean, {len(result.outcomes) - ok} otherwise; head {result.head[:12]} on {base[:12]}")
 
 
+# --- Planning: shared by the CLI and fork_sync.py ---------------------------------------------
+
+BOT = {"GIT_AUTHOR_NAME": "fork-stack", "GIT_AUTHOR_EMAIL": "fork-stack@localhost",
+       "GIT_COMMITTER_NAME": "fork-stack", "GIT_COMMITTER_EMAIL": "fork-stack@localhost"}
+MAX_ABSORB = 50
+
+
+@dataclass
+class Advance:
+    result: Replay
+    base: str
+    mode: str  # exact (tree equals a reference) | partial (equals the merge outside its conflicted paths) | unverified
+    reference: str | None
+    conflicted: list[str]
+    absorbed: list[str]
+
+
+def pending_user_commits(work: Path, synced: str, main: str, exclude: list[str]) -> list[str]:
+    """Commits people put on main after `synced` that the stack does not carry yet.
+
+    Upstream history that came in through merges is excluded (`exclude` = the upstream bases), and so are
+    the bot's own join commits."""
+    out = git("log", "--reverse", "--topo-order", "--no-merges", "--format=%H%x00%ae", f"{synced}..{main}",
+              *[f"^{e}" for e in exclude], cwd=work).stdout.splitlines()
+    return [line.split("\0")[0] for line in out if line.split("\0")[1] != BOT["GIT_AUTHOR_EMAIL"]]
+
+
+def merge_reference(work: Path, main: str, onto: str) -> tuple[str, list[str], bool]:
+    """(tree, conflicted paths, clean) of merging `onto` into `main`; the tree of a conflicted merge holds markers."""
+    proc = git("merge-tree", "--write-tree", "--name-only", "--no-messages", main, onto, cwd=work, check=False)
+    lines = proc.stdout.splitlines()
+    if proc.returncode not in (0, 1) or not lines:
+        raise StackError(EX_ERROR, f"git merge-tree failed: {proc.stderr.strip()[-300:]}")
+    return lines[0], [line for line in lines[1:] if line], proc.returncode == 0
+
+
+def apply_ports(work: Path, commits: list[str], ports: dict[str, str]) -> list[str]:
+    """Swap a stack commit for its port: a regular feature commit written against the new upstream.
+
+    The port replaces the old commit for good (the new stack carries only the port); the upstream base does
+    not move to wherever the port was written."""
+    swapped = list(commits)
+    for old, new in ports.items():
+        if old not in swapped:
+            raise StackError(EX_USAGE, f"--port: {old[:12]} is not a commit of the stack")
+        if len(git("rev-list", "--parents", "-1", new, cwd=work).stdout.split()) != 2:
+            raise StackError(EX_USAGE, f"--port: {new[:12]} must be a single, non-merge commit")
+        swapped[swapped.index(old)] = new
+    return swapped
+
+
+def plan_advance(work: Path, *, stack: str, synced: str | None, onto: str, main: str | None,
+                 reference: str | None = None, reconcile: bool = False, ports: dict[str, str] | None = None) -> Advance:
+    base = git("merge-base", stack, onto, cwd=work).stdout.strip()
+    commits = apply_ports(work, git("rev-list", "--reverse", "--topo-order", "--no-merges", f"{base}..{stack}", cwd=work).stdout.split(), ports or {})
+    absorbed: list[str] = []
+    if main:
+        if not synced:
+            raise StackError(EX_USAGE, f"{SYNCED_REF} is missing: run build first, it records the main the stack matches")
+        if git("merge-base", "--is-ancestor", synced, main, cwd=work, check=False).returncode != 0:
+            raise StackError(EX_ERROR, f"main no longer contains {synced[:12]}, the main the stack was last synced with; main was rewritten")
+        absorbed = pending_user_commits(work, synced, main, [base, onto])
+        if len(absorbed) > MAX_ABSORB:
+            raise StackError(EX_ERROR, f"{len(absorbed)} commits on main look new to the stack (limit {MAX_ABSORB}); upstream history merged into main by hand?")
+        commits += absorbed
+    exact, conflicted, mode = None, [], "unverified"
+    if reference:
+        exact, mode = tree_of(work, reference), "exact"
+    elif main:
+        tree, conflicted, clean = merge_reference(work, main, onto)
+        if clean:
+            exact, mode = tree, "exact"
+        else:
+            mode, merge_tree = "partial", tree
+    result = replay(work, commits, onto, exact, reconcile)
+    if mode == "partial":
+        stray = sorted(set(git("diff", "--name-only", result.head, merge_tree, cwd=work).stdout.split()) - set(conflicted))
+        if stray:
+            raise StackError(EX_DIVERGED, f"stack differs from the merge of main and the new base outside its conflicts, in {len(stray)} files: {', '.join(stray[:10])}")
+    return Advance(result, base, mode, exact, conflicted, absorbed)
+
+
+def make_join(work: Path, *, main: str, target: str, stack: str, message: str | None = None) -> str | None:
+    """The commit that publishes a verified stack: parents (previous main, exact upstream target), tree of the stack tip.
+
+    The stack's own commits are never parents, so their ids never become public. Returns None when there is
+    nothing to publish. Deterministic: the same inputs give the same commit id."""
+    if git("merge-base", "--is-ancestor", target, stack, cwd=work, check=False).returncode != 0:
+        raise StackError(EX_ERROR, f"the stack is not based on {target[:12]}; advance it onto the target first")
+    if git("rev-list", "--merges", "--count", f"{target}..{stack}", cwd=work).stdout.strip() != "0":
+        raise StackError(EX_ERROR, "the stack contains merge commits")
+    tree = tree_of(work, stack)
+    parents = [main] + ([] if git("merge-base", "--is-ancestor", target, main, cwd=work, check=False).returncode == 0 else [target])
+    if parents == [main] and tree == tree_of(work, main):
+        return None
+    when = git("log", "-1", "--format=%cI", target if len(parents) == 2 else main, cwd=work).stdout.strip()
+    subject = message or (f"merge: integrate upstream {target[:12]}" if len(parents) == 2 else "feat(fork): carry the patch stack forward")
+    commit = git("commit-tree", tree, *[a for p in parents for a in ("-p", p)], "-m", subject, cwd=work,
+                 env={**BOT, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}).stdout.strip()
+    # Fail closed: apart from the join itself nothing may be new to public history.
+    new = git("rev-list", commit, f"^{main}", f"^{target}", cwd=work).stdout.split()
+    if new != [commit]:
+        raise StackError(EX_ERROR, f"join would publish {len(new) - 1} other commit(s); refusing")
+    if git("merge-base", "--is-ancestor", main, commit, cwd=work, check=False).returncode != 0:
+        raise StackError(EX_ERROR, "join is not a fast-forward of main")
+    return commit
+
+
+def store_refs(repo: Path, work: Path, stack_head: str, synced_main: str | None) -> None:
+    """Record the stack (and the main it absorbed) in the source repository's local, never-pushed refs."""
+    publish(repo, work, stack_head, STACK_REF, True)
+    if synced_main:
+        publish(repo, work, synced_main, SYNCED_REF, True)
+
+
+def parse_ports(repo: Path, specs: list[str]) -> dict[str, str]:
+    ports = {}
+    for spec in specs or []:
+        old, _, new = spec.partition("=")
+        if not new:
+            raise StackError(EX_USAGE, f"--port wants OLD=NEW, got {spec!r}")
+        ports[rev(repo, old)] = rev(repo, new)
+    return ports
+
+
 # --- Commands ---------------------------------------------------------------------------------
 
 
@@ -181,18 +317,13 @@ def cmd_build(repo: Path, args) -> int:
         commits = git("rev-list", "--reverse", "--topo-order", "--no-merges", f"{base}..{tip}", cwd=work).stdout.split()
         result = replay(work, commits, base, tree_of(work, tip), args.reconcile)
         report(result, base)
-        publish(repo, work, result.head, STACK_REF, args.replace)
-        publish(repo, work, tip, SYNCED_REF, args.replace)  # the main this stack is equivalent to
-        identical = tree_of(repo, result.head) == tree_of(repo, tip)
-        log(f"{STACK_REF} -> {result.head[:12]}; tree identical to {tip[:12]}: {identical}")
+        if optional_ref(repo, STACK_REF) and not args.replace:
+            raise StackError(EX_USAGE, f"{STACK_REF} already exists; pass --replace to move it (local only, reflog keeps the old value)")
+        store_refs(repo, work, result.head, tip)  # synced = the main this stack is equivalent to
+        log(f"{STACK_REF} -> {result.head[:12]}; tree identical to {tip[:12]}: {tree_of(repo, result.head) == tree_of(repo, tip)}")
         return 0
     finally:
         shutil.rmtree(root, ignore_errors=True)
-
-
-def merged_reference(work: Path, main: str, onto: str) -> str | None:
-    proc = git("merge-tree", "--write-tree", "--no-messages", main, onto, cwd=work, check=False)
-    return proc.stdout.splitlines()[0] if proc.returncode == 0 else None
 
 
 def cmd_advance(repo: Path, args) -> int:
@@ -205,64 +336,41 @@ def cmd_advance(repo: Path, args) -> int:
         if git("merge-base", "--is-ancestor", onto, stack, cwd=work, check=False).returncode == 0:
             log("the stack already contains that upstream revision; nothing to do")
             return 0
-        base = git("merge-base", stack, onto, cwd=work).stdout.strip()
-        commits = git("rev-list", "--reverse", "--topo-order", "--no-merges", f"{base}..{stack}", cwd=work).stdout.split()
         main = rev(repo, args.main) if args.main else None
-        if main:
-            synced = optional_ref(repo, SYNCED_REF)
-            if not synced:
-                raise StackError(EX_USAGE, f"{SYNCED_REF} is missing: run build first, it records the main the stack matches")
-            if git("merge-base", "--is-ancestor", synced, main, cwd=work, check=False).returncode != 0:
-                raise StackError(EX_ERROR, f"main no longer contains {synced[:12]}, the main the stack was last synced with; main was rewritten")
-            # Whatever people pushed after that point is not in the stack yet: replay it on top.
-            added = git("rev-list", "--reverse", "--topo-order", "--no-merges", f"{synced}..{main}", cwd=work).stdout.split()
-            if added:
-                log(f"absorbing {len(added)} commit(s) that landed on main since {synced[:12]}")
-            commits += added
-        reference = args.reference
-        if reference:
-            reference = tree_of(work, reference)
-        elif main:
-            reference = merged_reference(work, main, onto)
-            log("reference: " + ("the clean merge of main and the new base" if reference else "none (main and the new base conflict)"))
-        result = replay(work, commits, onto, reference, args.reconcile)
-        report(result, onto)
+        plan = plan_advance(work, stack=stack, synced=optional_ref(repo, SYNCED_REF), onto=onto, main=main,
+                            reference=args.reference, reconcile=args.reconcile, ports=parse_ports(repo, args.port))
+        if plan.absorbed:
+            log(f"absorbed {len(plan.absorbed)} commit(s) that landed on main since the last sync")
+        log(f"verification: {plan.mode}" + (f" (all but {len(plan.conflicted)} conflicted paths)" if plan.mode == "partial" else ""))
+        report(plan.result, onto)
         if args.dry_run:
             log("dry run: stack ref not moved")
             return 0
-        publish(repo, work, result.head, STACK_REF, True)
-        if main:
-            publish(repo, work, main, SYNCED_REF, True)  # every non-merge commit of main is now carried by the stack
-        log(f"{STACK_REF} -> {result.head[:12]}" +(f"; tree identical to reference: {reference is not None}" if reference else ""))
+        store_refs(repo, work, plan.result.head, main)
+        log(f"{STACK_REF} -> {plan.result.head[:12]}")
         return 0
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
 
 def cmd_join(repo: Path, args) -> int:
-    stack, main = optional_ref(repo, STACK_REF), rev(repo, args.main)
+    stack, main, target = optional_ref(repo, STACK_REF), rev(repo, args.main), rev(repo, args.target)
     if not stack:
         raise StackError(EX_USAGE, "no stack to join")
     synced = optional_ref(repo, SYNCED_REF)
     root, work = scratch_clone(repo)
     try:
         # a join must lose nothing: refuse while main has commits the stack has not absorbed
-        pending = git("rev-list", "--no-merges", f"{synced}..{main}", cwd=work).stdout.split() if synced else ["?"]
+        pending = pending_user_commits(work, synced, main, [target]) if synced else ["?"]
         if pending:
             raise StackError(EX_ERROR, f"main has {len(pending)} commit(s) the stack has not absorbed; run advance --main {args.main} first")
-        lost = git("diff", "--name-only", main, stack, cwd=work).stdout.split()
-        log(f"join changes {len(lost)} files relative to main")
-        commit = git(
-            "commit-tree", tree_of(work, stack), "-p", main, "-p", stack, "-m",
-            args.message or f"merge: replace the fork's merge history with the linear patch stack\n\nTree equals {stack}",
-            cwd=work, env={"GIT_AUTHOR_NAME": "fork-stack", "GIT_AUTHOR_EMAIL": "fork-stack@localhost",
-                            "GIT_COMMITTER_NAME": "fork-stack", "GIT_COMMITTER_EMAIL": "fork-stack@localhost"},
-        ).stdout.strip()
-        if git("merge-base", "--is-ancestor", main, commit, cwd=work, check=False).returncode != 0:
-            raise StackError(EX_ERROR, "join is not a fast-forward of main")
-        publish(repo, work, commit, SYNCED_REF, True)
+        commit = make_join(work, main=main, target=target, stack=stack, message=args.message)
+        if commit is None:
+            log("main already has this content; nothing to publish")
+            return 0
+        git("fetch", "--quiet", "--no-tags", str(work), commit, cwd=repo)  # object only: no ref, nothing public
         print(commit)
-        log(f"{SYNCED_REF} -> {commit[:12]}; fast-forward main with: git merge --ff-only {commit[:12]} (then push main normally)")
+        log(f"join {commit[:12]}: parents main {main[:12]} + upstream {target[:12]}; fast-forward main with: git merge --ff-only {commit[:12]}")
         return 0
     finally:
         shutil.rmtree(root, ignore_errors=True)
@@ -270,8 +378,7 @@ def cmd_join(repo: Path, args) -> int:
 
 def cmd_status(repo: Path, _args) -> int:
     for ref in (STACK_REF, SYNCED_REF):
-        value = optional_ref(repo, ref)
-        print(f"{ref} {value or '-'}")
+        print(f"{ref} {optional_ref(repo, ref) or '-'}")
     return 0
 
 
@@ -283,7 +390,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--tip")
     parser.add_argument("--onto")
     parser.add_argument("--main")
+    parser.add_argument("--target", help="join: the exact upstream commit the stack is based on")
     parser.add_argument("--reference")
+    parser.add_argument("--port", action="append", help="OLD=NEW: replace a stack commit with its port (a regular feature commit)")
     parser.add_argument("--message")
     parser.add_argument("--replace", action="store_true", help="build: move an existing local stack ref")
     parser.add_argument("--reconcile", action="store_true", help="close a tree difference with one visible commit instead of failing")
@@ -294,7 +403,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
     try:
-        need = {"build": ("base", "tip"), "advance": ("onto",), "join": ("main",), "status": ()}[args.command]
+        need = {"build": ("base", "tip"), "advance": ("onto",), "join": ("main", "target"), "status": ()}[args.command]
         for name in need:
             if not getattr(args, name):
                 raise StackError(EX_USAGE, f"{args.command} needs --{name}")

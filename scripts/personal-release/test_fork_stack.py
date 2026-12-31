@@ -159,27 +159,115 @@ class StackTests(unittest.TestCase):
         run(self.repo, "advance", "--onto", u2, "--reference", odd, "--reconcile")
         self.assertIn("reconcile", git(self.repo, "log", "-1", "--format=%s", stack.STACK_REF))
 
+    def stack_ids(self):
+        return git(self.repo, "rev-list", "--reverse", "--no-merges", f"{git(self.repo, 'rev-parse', 'upstream')}..{stack.STACK_REF}").split()
+
+    def public_closure(self, join):
+        return set(git(self.repo, "rev-list", join).split())
+
     def test_commits_pushed_to_main_meanwhile_are_absorbed_once_and_join_fast_forwards(self):
         self.build()
         git(self.repo, "checkout", "-q", "main")
         user = commit(self.repo, {"user.txt": "added on main by hand\n"}, "fix(user): landed directly", "Dee", "2026-01-07T00:00:00+00:00")
         u2 = self.upstream_commit({"other.txt": "x\nY\nz\n"}, "upstream: other")
         # join is refused while main holds something the stack lacks
-        run(self.repo, "join", "--main", "main", expect=stack.EX_ERROR)
+        run(self.repo, "join", "--main", "main", "--target", u2, expect=stack.EX_ERROR)
         run(self.repo, "advance", "--onto", u2, "--main", "main")
         tip = self.stack_tip()
         subjects = git(self.repo, "log", "--format=%s", f"{u2}..{tip}").splitlines()
         self.assertEqual(subjects[0], "fix(user): landed directly")
         self.assertEqual(git(self.repo, "log", "-1", "--format=%an", tip), "Dee")
-        join, _ = run(self.repo, "join", "--main", "main")
-        self.assertEqual(git(self.repo, "merge-base", "--is-ancestor", user, join, check=False), "")
-        self.assertEqual(git(self.repo, "merge-base", "main", join), user, "join must be a fast-forward of main")
+        join, _ = run(self.repo, "join", "--main", "main", "--target", u2)
+        self.assertEqual(git(self.repo, "rev-list", "--parents", "-1", join).split()[1:], [user, u2])
         self.assertEqual(git(self.repo, "rev-parse", f"{join}^{{tree}}"), git(self.repo, "rev-parse", f"{tip}^{{tree}}"))
         git(self.repo, "merge", "-q", "--ff-only", join)
-        # nothing is absorbed twice: advancing again over the joined main is a no-op on the stack contents
+        # a second advance neither re-absorbs anything nor re-publishes anything
         u3 = self.upstream_commit({"other.txt": "x\nY\nZ\n"}, "upstream: more")
         run(self.repo, "advance", "--onto", u3, "--main", "main")
         self.assertEqual(git(self.repo, "rev-list", "--count", f"{u3}..{stack.STACK_REF}"), "3")
+        self.assertEqual(git(self.repo, "log", "--format=%s", f"{u3}..{stack.STACK_REF}").splitlines().count("fix(user): landed directly"), 1)
+
+    def test_two_advances_never_make_a_stack_commit_a_public_ancestor(self):
+        self.build()
+        seen_stack_ids = set(self.stack_ids())
+        u2 = self.upstream_commit({"other.txt": "x\nY\nz\n"}, "upstream: other")
+        run(self.repo, "advance", "--onto", u2, "--main", "main")
+        seen_stack_ids |= set(self.stack_ids_on(u2))
+        join1, _ = run(self.repo, "join", "--main", "main", "--target", u2)
+        git(self.repo, "merge", "-q", "--ff-only", join1)
+        user = commit(self.repo, {"user.txt": "u\n"}, "fix(user): later", "Dee", "2026-01-08T00:00:00+00:00")
+        u3 = self.upstream_commit({"other.txt": "x\nY\nZ\n"}, "upstream: more")
+        run(self.repo, "advance", "--onto", u3, "--main", "main")
+        seen_stack_ids |= set(self.stack_ids_on(u3))
+        join2, _ = run(self.repo, "join", "--main", "main", "--target", u3)
+        git(self.repo, "merge", "-q", "--ff-only", join2)
+        public = self.public_closure("main")
+        self.assertTrue(seen_stack_ids, "the test must have seen stack commits")
+        self.assertEqual(seen_stack_ids & public, set(), "no rewritten stack commit may be reachable from main")
+        self.assertEqual(git(self.repo, "rev-list", "--parents", "-1", join1).split()[1:], [self.main, u2])
+        self.assertEqual(git(self.repo, "rev-list", "--parents", "-1", join2).split()[1:], [user, u3])
+        self.assertEqual(git(self.repo, "rev-list", "--count", f"{self.main}..main", f"^{u3}"), "3", "beyond upstream: two joins and the user commit")
+        # content: the personal work, the user's change and the upstream changes are all there
+        files = git(self.repo, "ls-tree", "-r", "--name-only", "main").split()
+        self.assertTrue({"personal.txt", "user.txt", "app.txt", "other.txt"} <= set(files))
+        self.assertEqual(git(self.repo, "show", "main:other.txt"), "x\nY\nZ")
+        self.assertEqual(git(self.repo, "rev-parse", "main^{tree}"), git(self.repo, "rev-parse", f"{stack.STACK_REF}^{{tree}}"))
+
+    def stack_ids_on(self, base):
+        return git(self.repo, "rev-list", "--reverse", "--no-merges", f"{base}..{stack.STACK_REF}").split()
+
+    def test_join_is_deterministic_and_a_second_one_publishes_nothing(self):
+        self.build()
+        u2 = self.upstream_commit({"other.txt": "x\nY\nz\n"}, "upstream: other")
+        run(self.repo, "advance", "--onto", u2, "--main", "main")
+        first, _ = run(self.repo, "join", "--main", "main", "--target", u2)
+        again, _ = run(self.repo, "join", "--main", "main", "--target", u2)
+        self.assertEqual(first, again)
+        git(self.repo, "merge", "-q", "--ff-only", first)
+        none, err = run(self.repo, "join", "--main", "main", "--target", u2)
+        self.assertEqual(none, "")
+        self.assertIn("nothing to publish", err)
+
+    def test_join_refuses_a_stack_that_is_not_on_the_target(self):
+        self.build()
+        u2 = self.upstream_commit({"other.txt": "x\nY\nz\n"}, "upstream: other")
+        run(self.repo, "join", "--main", "main", "--target", u2, expect=stack.EX_ERROR)
+
+    def test_a_port_replaces_the_conflicting_commit_and_the_base_stays_put(self):
+        self.build()
+        u2 = self.upstream_commit({"app.txt": "a\nrewritten\nc\n"}, "upstream: rewrites the resolved line")
+        run(self.repo, "advance", "--onto", u2, "--main", "main", expect=stack.EX_CONFLICT)
+        # the feature written afresh against the new upstream, as an ordinary commit on top of it
+        git(self.repo, "checkout", "-q", "-b", "port", u2)
+        port = commit(self.repo, {"app.txt": "a\nrewritten + mine\nc\n"}, "feat(app): mine, ported", "Ann", "2026-01-09T00:00:00+00:00")
+        git(self.repo, "checkout", "-q", "main")
+        old = git(self.repo, "rev-list", "--reverse", f"{self.u1}..{stack.STACK_REF}").split()[0]
+        _, err = run(self.repo, "advance", "--onto", u2, "--main", "main", "--port", f"{old}={port}")
+        self.assertIn("verification: partial", err)
+        tip = self.stack_tip()
+        self.assertEqual(git(self.repo, "merge-base", tip, u2), u2, "base is the exact upstream target, not the port's base")
+        subjects = git(self.repo, "log", "--format=%s", f"{u2}..{tip}").splitlines()
+        self.assertIn("feat(app): mine, ported", subjects)
+        self.assertNotIn("feat(app): mine", subjects)
+        self.assertEqual(git(self.repo, "show", f"{tip}:app.txt"), "a\nrewritten + mine\nc")
+        join, _ = run(self.repo, "join", "--main", "main", "--target", u2)
+        self.assertEqual(git(self.repo, "rev-list", "--parents", "-1", join).split()[1:], [self.main, u2])
+
+    def test_a_port_that_changes_unrelated_files_is_refused(self):
+        self.build()
+        u2 = self.upstream_commit({"app.txt": "a\nrewritten\nc\n", "other.txt": "x\nY\nz\n"}, "upstream: both")
+        git(self.repo, "checkout", "-q", "-b", "port", u2)
+        port = commit(self.repo, {"app.txt": "a\nrewritten + mine\nc\n", "other.txt": "tampered\n"}, "feat(app): mine, ported", "Ann")
+        git(self.repo, "checkout", "-q", "main")
+        old = git(self.repo, "rev-list", "--reverse", f"{self.u1}..{stack.STACK_REF}").split()[0]
+        before = self.stack_tip()
+        run(self.repo, "advance", "--onto", u2, "--main", "main", "--port", f"{old}={port}", expect=stack.EX_DIVERGED)
+        self.assertEqual(self.stack_tip(), before)
+
+    def test_a_port_must_name_a_stack_commit_and_be_a_single_commit(self):
+        self.build()
+        u2 = self.upstream_commit({"other.txt": "x\nY\nz\n"}, "upstream: other")
+        run(self.repo, "advance", "--onto", u2, "--main", "main", "--port", f"{self.u0}={self.u1}", expect=stack.EX_USAGE)
 
     def test_main_rewritten_underneath_is_detected(self):
         self.build()
