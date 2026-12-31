@@ -4339,6 +4339,66 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("shows OpenCode 2 text being written to the answer watch, until a tool starts", () =>
+    Effect.gen(function* () {
+      const text = (step: "started" | "delta", ordinal: number, delta?: string) =>
+        ev(`session.text.${step}`, {
+          sessionID: SESSION,
+          assistantMessageID: ASSISTANT,
+          ordinal,
+          ...(delta === undefined ? {} : { delta }),
+        });
+      const { harness, thread } = yield* openResumed([
+        ...promptSeq("<any>", PROMPT_ID),
+        execStart(),
+        text("started", 0),
+        text("delta", 0, "Let me "),
+        text("delta", 0, "check."),
+        ev("session.text.ended", {
+          sessionID: SESSION,
+          assistantMessageID: ASSISTANT,
+          ordinal: 0,
+          text: "Let me check.",
+        }),
+        ev("session.tool.input.started", {
+          sessionID: SESSION,
+          assistantMessageID: ASSISTANT,
+          id: "call-1",
+          name: "read",
+        }),
+        text("started", 1),
+        text("delta", 1, "It looks "),
+        text("delta", 1, "good."),
+        execOk(),
+      ]);
+      assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+      const timeline = AdapterHarness.answerTimeline(
+        harness.events(),
+        thread.currentProviderThread(),
+      );
+      const streaming = timeline.filter(
+        (entry) =>
+          entry.event.type === "turn_item.updated" &&
+          entry.event.turnItem.type === "assistant_message" &&
+          entry.event.turnItem.streaming,
+      );
+      // The adapter reports text while it is written, even though the server may buffer it.
+      assert.isAbove(streaming.length, 0);
+      assert.isTrue(streaming.every((entry) => entry.writing));
+      // The first text is complete before its tool call starts, so a steer may go in there.
+      const toolStart = timeline.find(
+        (entry) =>
+          entry.event.type === "turn_item.updated" &&
+          entry.event.turnItem.type !== "assistant_message" &&
+          entry.event.turnItem.type !== "reasoning" &&
+          entry.event.turnItem.type !== "user_message" &&
+          entry.event.turnItem.status === "running",
+      );
+      assert.isFalse(toolStart?.writing);
+      assert.isFalse(timeline.at(-1)?.writing);
+    }).pipe(Effect.provide(testLayer)),
+  );
+
   it.effect.each(["completed-gap", "streaming-delta"] as const)(
     "resumes %s text across reconnect",
     (mode) =>

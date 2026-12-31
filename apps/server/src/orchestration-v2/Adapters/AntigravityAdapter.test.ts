@@ -2639,6 +2639,46 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       }).pipe(Effect.provide(layerSession)),
     );
 
+    it.effect("shows agy's reply being written to the answer watch, until it is complete", () =>
+      Effect.gen(function* () {
+        const agy = yield* openRunningCommand(
+          {},
+          {
+            agentVersion: "1.5.11",
+            initialToolCalls: [],
+            skipInitialReply: true,
+            skipInitialUsage: true,
+          },
+        );
+        const turn = yield* agy.thread.startTurn("prompt 1");
+        yield* agy.send(u.msg("Reading the "));
+        yield* agy.send(u.msg("config now."));
+        yield* agy.send(AGY_USAGE);
+        yield* TestClock.adjust("15 minutes");
+        yield* turn.awaitTerminal();
+
+        const timeline = AdapterHarness.answerTimeline(
+          agy.harness.events(),
+          agy.thread.currentProviderThread(),
+        );
+        const replies = timeline.filter(
+          (entry) =>
+            entry.event.type === "turn_item.updated" &&
+            entry.event.turnItem.type === "assistant_message",
+        );
+        const streaming = replies.filter(
+          (entry) =>
+            entry.event.type === "turn_item.updated" &&
+            entry.event.turnItem.type === "assistant_message" &&
+            entry.event.turnItem.streaming,
+        );
+        // Text is visible to the watch while it is written, and the turn's end clears it.
+        assert.isAbove(streaming.length, 0);
+        assert.isTrue(streaming.every((entry) => entry.writing));
+        assert.isFalse(timeline.at(-1)?.writing);
+      }).pipe(Effect.provide(layerSession)),
+    );
+
     it.effect("keeps a long reply final when a background wakeup runs tools before replying", () =>
       Effect.gen(function* () {
         const encode = {

@@ -759,9 +759,9 @@ export interface ProviderAdapterSteerInput {
    */
   readonly requeuedIfUnread?: boolean;
   /**
-   * A steer that must not restart a response in progress. An adapter whose steer interrupts the
-   * model's current response declines it with `ProviderAdapterSteerDeclinedError` while the final
-   * answer is being written; the caller drops it rather than sending it as a new turn.
+   * Set on every steer: it must not restart a response in progress. An adapter whose steer
+   * interrupts the model's current response declines it with `ProviderAdapterSteerDeclinedError`
+   * while the final answer is being written, and the orchestrator runs it as the next turn.
    */
   readonly declineDuringAnswer?: boolean;
 }
@@ -964,11 +964,16 @@ export interface ProviderAdapterSessionRuntime {
   /**
    * Whether the model is writing its final answer, from the adapter's own live state. Text the
    * server has not committed yet still counts. Set it only if a steer restarts the response in
-   * progress; the orchestrator then sends no context reminder while this holds.
+   * progress; the orchestrator then queues every steer for the next turn while this holds.
    */
   readonly writingAnswer?: (
     providerThread: OrchestrationV2ProviderThread,
   ) => Effect.Effect<boolean>;
+  /**
+   * Resolves once the thread is no longer writing text that may be its answer. Set by the session
+   * manager, which watches every adapter's raw events, so a steering restart can wait for it.
+   */
+  readonly untilAnswerEnds?: (providerThread: OrchestrationV2ProviderThread) => Effect.Effect<void>;
   /** Work ended but its wake turn has not started; the stored roster still lists it as running. */
   readonly owesBackgroundWake?: (
     providerThread: OrchestrationV2ProviderThread,

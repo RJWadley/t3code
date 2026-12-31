@@ -243,6 +243,69 @@ describe("CopilotAdapter", () => {
       ),
     );
 
+    it.effect("shows Copilot text being written to the answer watch, until a tool starts", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const delta = (session: FakeCopilotSession, messageId: string, deltaContent: string) =>
+            session.emit(
+              "assistant.message_delta",
+              { messageId, deltaContent },
+              { ephemeral: true },
+            );
+          const { harness, thread } = yield* open({
+            onSend: (session, message) => {
+              session.readPrompt(message);
+              delta(session, "m1", "Let me check ");
+              delta(session, "m1", "the file.");
+              session.emit("assistant.message", {
+                messageId: "m1",
+                content: "Let me check the file.",
+              });
+              session.emit("tool.execution_start", {
+                toolCallId: "read-1",
+                toolName: "view",
+                arguments: { path: "a.txt" },
+              });
+              session.emit("tool.execution_complete", {
+                toolCallId: "read-1",
+                success: true,
+                result: { content: "ok" },
+              });
+              delta(session, "m2", "It looks ");
+              delta(session, "m2", "good.");
+              session.emit("assistant.message", { messageId: "m2", content: "It looks good." });
+              session.idle();
+            },
+          });
+          yield* thread.turn("Check it");
+          const timeline = AdapterHarness.answerTimeline(
+            harness.events(),
+            thread.currentProviderThread(),
+          );
+          const streaming = timeline.filter(
+            (entry) =>
+              entry.event.type === "turn_item.updated" &&
+              entry.event.turnItem.type === "assistant_message" &&
+              entry.event.turnItem.streaming,
+          );
+          // The adapter reports text while it is written, and the watch holds steers back for it.
+          assert.isAbove(streaming.length, 0);
+          assert.isTrue(streaming.every((entry) => entry.writing));
+          // Text that a tool call followed is complete, so a steer may go in at the tool.
+          const toolStart = timeline.find(
+            (entry) =>
+              entry.event.type === "turn_item.updated" &&
+              entry.event.turnItem.type !== "assistant_message" &&
+              entry.event.turnItem.type !== "reasoning" &&
+              entry.event.turnItem.type !== "user_message" &&
+              entry.event.turnItem.status === "running",
+          );
+          assert.isFalse(toolStart?.writing);
+          assert.isFalse(timeline.at(-1)?.writing);
+        }),
+      ),
+    );
+
     it.effect("runs a finished background agent's answer as a turn of its own", () =>
       Effect.scoped(
         Effect.gen(function* () {

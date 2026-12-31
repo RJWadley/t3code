@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  MessageId,
   RunAttemptId,
   RuntimeRequestId,
   ScheduledTaskId,
@@ -1465,4 +1466,487 @@ describe("Regressions: Steering & Stop Safety", () => {
       );
     },
   );
+
+  describe("a steer and the final answer being written", () => {
+    // A steer restarts the response in progress (Codex) or the whole turn (interrupt-restart
+    // providers), which cut a final answer off mid-sentence. `paragraph` streaming stores the text
+    // as it is written; the default `turn` mode stores none, so only the adapter's probe sees it.
+    const replyItem = (state: {
+      readonly streaming: boolean;
+      readonly phase?: "commentary" | "final_answer";
+    }) => ({
+      type: "assistant_message" as const,
+      id: "reply",
+      messageId: MessageId.make("message:reply"),
+      text: "That's awesome! **Actual Windows",
+      attachments: [],
+      status: state.streaming ? ("running" as const) : ("completed" as const),
+      streaming: state.streaming,
+      ...(state.phase === undefined ? {} : { phase: state.phase }),
+    });
+    const write = (
+      thread: ReturnType<typeof Thread.ref>,
+      state: { readonly streaming: boolean; readonly phase?: "commentary" | "final_answer" },
+    ) => {
+      const item = Provider.turnItem(thread, replyItem(state));
+      // Streaming text is coalesced on the clock, so the step advances it instead of awaiting.
+      return [
+        Story.emit({
+          ...item,
+          build: (turn, ctx) =>
+            Effect.map(item.build(turn, ctx), ({ ingested: _ingested, ...built }) => built),
+        }),
+        Story.advance("10 seconds"),
+      ];
+    };
+    const streamedOptions = {
+      name: "steer-final-answer",
+      responseStreamingMode: "paragraph",
+    } as const;
+    const streamed = Story.make(streamedOptions);
+    const streamedClaude = Story.make({
+      ...streamedOptions,
+      providers: { claudeAgent: { driver: "claudeAgent" } },
+    });
+    const userTexts = (thread: ReturnType<typeof Thread.ref>, expected: ReadonlyArray<string>) =>
+      Story.projection(thread, (projection) => {
+        assert.deepEqual(
+          projection.messages.filter((message) => message.role === "user").map((m) => m.text),
+          expected,
+        );
+      });
+    const streamedRestartOnly = Story.make({
+      ...streamedOptions,
+      providers: {
+        codex: {
+          driver: "codex",
+          capabilities: {
+            turns: { supportsActiveSteering: false, supportsSteeringByInterruptRestart: true },
+          },
+        },
+      },
+    });
+
+    // No steerTurn or interruptTurn call is made: either would restart the answer.
+    const heldUntilTheAnswerEnds = (
+      thread: ReturnType<typeof Thread.ref>,
+      state: { readonly streaming: boolean; readonly phase?: "commentary" | "final_answer" },
+      steer: ReturnType<typeof Thread.steer>,
+      steerText: string,
+      // An agent's message reaches the provider with a sender note ahead of it.
+      prompt: string | RegExp = steerText,
+    ) => [
+      Story.runningTurn(thread, "write it up"),
+      write(thread, state),
+      Story.when(steer),
+      Story.runs(thread, ["running", "queued"]),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.turnStarts(thread, prompt),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.runs(thread, ["completed", "completed"]),
+      // Delivered once, as the next turn.
+      userTexts(thread, ["write it up", steerText]),
+    ];
+
+    for (const [label, state] of [
+      ["a final answer", { streaming: true, phase: "final_answer" }],
+      ["an answer whose phase the provider did not report", { streaming: true }],
+      ["a finished final answer", { streaming: false, phase: "final_answer" }],
+    ] as const) {
+      const thread = Thread.ref(`held-${label.replaceAll(" ", "-")}`);
+      it.effect(`holds a user's steer while the model writes ${label}, then starts it once`, () =>
+        streamed(
+          ...heldUntilTheAnswerEnds(
+            thread,
+            state,
+            Thread.steer(thread, "also fans went brrrr"),
+            "also fans went brrrr",
+          ),
+        ),
+      );
+    }
+
+    it.effect("holds a steer from a Claude session too", () => {
+      const thread = Thread.ref("held-claude");
+      return streamedClaude(
+        ...heldUntilTheAnswerEnds(
+          thread,
+          { streaming: true },
+          Thread.steer(thread, "also fans"),
+          "also fans",
+        ),
+      );
+    });
+
+    it.effect("never interrupts and restarts a turn that is writing its answer", () => {
+      const thread = Thread.ref("held-restart-provider");
+      return streamedRestartOnly(
+        ...heldUntilTheAnswerEnds(
+          thread,
+          { streaming: true, phase: "final_answer" },
+          Thread.steer(thread, "also fans"),
+          "also fans",
+        ),
+      );
+    });
+
+    it.effect("holds an agent's steer the same way", () => {
+      const thread = Thread.ref("held-agent");
+      return streamed(
+        ...heldUntilTheAnswerEnds(
+          thread,
+          { streaming: true, phase: "final_answer" },
+          Thread.steer(thread, "agent note", { createdBy: "agent", creationSource: "mcp" }),
+          "agent note",
+          /agent note$/,
+        ),
+      );
+    });
+
+    it.effect("holds a steer the adapter alone knows is being written", () => {
+      const thread = Thread.ref("held-adapter-probe");
+      return Story.make({ name: "steer-final-answer-probe" })(
+        Story.runningTurn(thread, "write it up"),
+        Story.emit(Provider.answerWriting(thread, true)),
+        Story.when(Thread.steer(thread, "also fans")),
+        Story.runs(thread, ["running", "queued"]),
+        Story.emit(Provider.answerWriting(thread, false)),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.turnStarts(thread, "also fans"),
+        Story.emit(Provider.turnCompleted(thread)),
+        userTexts(thread, ["write it up", "also fans"]),
+      );
+    });
+
+    it.effect("keeps steering through narration and finished text between tool calls", () => {
+      const thread = Thread.ref("mid-work");
+      return streamed(
+        Story.runningTurn(thread, "work"),
+        write(thread, { streaming: true, phase: "commentary" }),
+        Story.when(Thread.steer(thread, "use tabs")),
+        Story.call(Provider.steerTurn, { threadId: thread, text: "use tabs" }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.steerUpdated(thread, { status: "completed" })),
+        // Text the provider never labeled is only suspect while it is still being written.
+        write(thread, { streaming: false }),
+        Story.when(Thread.steer(thread, "and spaces")),
+        Story.call(Provider.steerTurn, { threadId: thread, text: "and spaces" }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.steerUpdated(thread, { status: "completed" })),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["completed"]),
+      );
+    });
+
+    it.effect("sends every steer with the order to decline one that meets an answer", () => {
+      const thread = Thread.ref("declinable");
+      return streamed(
+        Story.runningTurn(thread, "work"),
+        Story.when(Thread.steer(thread, "use tabs")),
+        Story.call(Provider.steerTurn, {
+          threadId: thread,
+          text: "use tabs",
+          declineDuringAnswer: true,
+        }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.steerUpdated(thread, { status: "completed" })),
+        Story.emit(Provider.turnCompleted(thread)),
+      );
+    });
+
+    it.effect("runs a steer the provider declined mid-delivery once, after the answer", () => {
+      const thread = Thread.ref("late-race");
+      return streamed(
+        Story.runningTurn(thread, "write it up"),
+        Story.when(Thread.steer(thread, "also fans")),
+        Story.call(Provider.steerTurn, { threadId: thread, text: "also fans" }),
+        // The answer starts while the steer is in flight, and the adapter refuses to cut it off.
+        write(thread, { streaming: true, phase: "final_answer" }),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        Story.runs(thread, ["running", "queued"]),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.turnStarts(thread, "also fans"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["completed", "completed"]),
+        userTexts(thread, ["write it up", "also fans"]),
+      );
+    });
+
+    it.effect("keeps queue order when a steer is held behind earlier queued messages", () => {
+      const thread = Thread.ref("held-order");
+      return streamed(
+        Story.runningTurn(thread, "write it up"),
+        Story.when(Thread.queue(thread, "queued first")),
+        write(thread, { streaming: true, phase: "final_answer" }),
+        Story.when(Thread.steer(thread, "steer")),
+        Story.runs(thread, ["running", "queued", "queued"]),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.turnStarts(thread, "queued first"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.turnStarts(thread, "steer"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["completed", "completed", "completed"]),
+      );
+    });
+
+    it.effect("keeps Send now on a queued message behind the answer being written", () => {
+      const thread = Thread.ref("held-send-now");
+      return streamed(
+        Story.runningTurn(thread, "write it up"),
+        Story.when(Thread.queue(thread, "send me now")),
+        write(thread, { streaming: true, phase: "final_answer" }),
+        Story.when(Thread.promoteQueued(thread)),
+        Story.rejected("OrchestratorDispatchError", /writing its final answer/),
+        Story.runs(thread, ["running", "queued"]),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.turnStarts(thread, "send me now"),
+        Story.emit(Provider.turnCompleted(thread)),
+        userTexts(thread, ["write it up", "send me now"]),
+      );
+    });
+
+    // The default `turn` streaming mode stores no text while it is written, so only the watch on
+    // the adapter's raw events can tell. Nothing here sets the adapter's own probe.
+    describe("with the server's turn buffering, which stores none of the text", () => {
+      const buffered = Story.make({ name: "steer-final-answer-buffered" });
+      const bufferedRestartOnly = Story.make({
+        name: "steer-final-answer-buffered-restart",
+        providers: {
+          codex: {
+            driver: "codex",
+            capabilities: {
+              turns: { supportsActiveSteering: false, supportsSteeringByInterruptRestart: true },
+            },
+          },
+        },
+      });
+      const noStoredText = (thread: ReturnType<typeof Thread.ref>) =>
+        Story.projection(thread, (projection) => {
+          assert.lengthOf(
+            projection.turnItems.filter((item) => item.type === "assistant_message"),
+            0,
+          );
+        });
+      const heldSteps = (
+        thread: ReturnType<typeof Thread.ref>,
+        state: { readonly streaming: boolean; readonly phase?: "commentary" | "final_answer" },
+      ) => [
+        Story.runningTurn(thread, "write it up"),
+        write(thread, state),
+        noStoredText(thread),
+        Story.when(Thread.steer(thread, "also fans")),
+        Story.runs(thread, ["running", "queued"]),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.turnStarts(thread, "also fans"),
+        Story.emit(Provider.turnCompleted(thread)),
+        userTexts(thread, ["write it up", "also fans"]),
+      ];
+
+      for (const [label, state] of [
+        ["text with no phase", { streaming: true }],
+        ["a final answer", { streaming: true, phase: "final_answer" }],
+      ] as const) {
+        const thread = Thread.ref(`buffered-${label.replaceAll(" ", "-")}`);
+        it.effect(`holds a steer while ${label} is written and the server has none of it`, () =>
+          buffered(...heldSteps(thread, state)),
+        );
+      }
+
+      it.effect("never interrupts a provider that steers by restart while it writes", () =>
+        bufferedRestartOnly(...heldSteps(Thread.ref("buffered-restart"), { streaming: true })),
+      );
+
+      it.effect("steers through narration, and through text that has finished", () => {
+        const thread = Thread.ref("buffered-mid-work");
+        return buffered(
+          Story.runningTurn(thread, "work"),
+          write(thread, { streaming: true, phase: "commentary" }),
+          Story.when(Thread.steer(thread, "use tabs")),
+          Story.call(Provider.steerTurn, { threadId: thread, text: "use tabs" }),
+          Story.succeed(Provider.steerTurn),
+          Story.emit(Provider.steerUpdated(thread, { status: "completed" })),
+          write(thread, { streaming: true }),
+          write(thread, { streaming: false }),
+          Story.when(Thread.steer(thread, "and spaces")),
+          Story.call(Provider.steerTurn, { threadId: thread, text: "and spaces" }),
+          Story.succeed(Provider.steerTurn),
+          Story.emit(Provider.steerUpdated(thread, { status: "completed" })),
+          Story.emit(Provider.turnCompleted(thread)),
+          Story.runs(thread, ["completed"]),
+        );
+      });
+
+      it.effect(
+        "does not hold a steer for a provider whose steer never restarts its answer",
+        () => {
+          const thread = Thread.ref("buffered-joins-after-step");
+          return Story.make({
+            name: "steer-final-answer-joins",
+            providers: {
+              codex: {
+                driver: "codex",
+                capabilities: { turns: { supportsSteeringByInterruptRestart: false } },
+              },
+            },
+          })(
+            Story.runningTurn(thread, "work"),
+            write(thread, { streaming: true }),
+            Story.when(Thread.steer(thread, "use tabs")),
+            Story.call(Provider.steerTurn, { threadId: thread, text: "use tabs" }),
+            Story.succeed(Provider.steerTurn),
+            Story.emit(Provider.steerUpdated(thread, { status: "completed" })),
+            Story.emit(Provider.turnCompleted(thread)),
+            Story.runs(thread, ["completed"]),
+          );
+        },
+      );
+
+      // The answer starts after the server chose to restart and before the restart interrupts:
+      // the adapter's event stream shows the text, as a real provider's would.
+      const answerOvertakesRestart = (thread: ReturnType<typeof Thread.ref>) => [
+        ...Story.runningTurn(thread, "write it up"),
+        Story.emit(Provider.answerStartsAfterNextCheck(thread, replyItem({ streaming: true }))),
+        Story.when(Thread.steer(thread, "also fans")),
+        Story.advance("5 seconds"),
+        // The restart is committed and waits for the text; the old turn is untouched.
+        Story.runs(thread, ["starting"]),
+      ];
+      const answerEnds = (thread: ReturnType<typeof Thread.ref>) => [
+        Story.emit(Provider.answerWriting(thread, false)),
+        ...write(thread, { streaming: false }),
+      ];
+
+      it.effect(
+        "lets a restart wait for an answer that began after the steer, then restarts",
+        () => {
+          const thread = Thread.ref("buffered-restart-waits");
+          return bufferedRestartOnly(
+            answerOvertakesRestart(thread),
+            answerEnds(thread),
+            // Interrupted only once the text was complete.
+            Story.call(Provider.interruptTurn, { threadId: thread, answerWriting: false }),
+            Story.succeed(Provider.interruptTurn),
+            Story.emit(Provider.turnInterrupted(thread)),
+            Story.turnStarts(thread, "also fans"),
+            Story.emit(Provider.turnCompleted(thread)),
+            Story.runs(thread, ["completed"]),
+            userTexts(thread, ["write it up", "also fans"]),
+          );
+        },
+      );
+
+      it.effect("ends the wait when Stop interrupts, and starts no turn afterwards", () => {
+        const thread = Thread.ref("buffered-restart-stopped");
+        return bufferedRestartOnly(
+          answerOvertakesRestart(thread),
+          Story.when(Thread.stop(thread)),
+          // The wait never reached the provider: this is Stop's own interrupt.
+          Story.call(Provider.interruptTurn, { threadId: thread, answerWriting: true }),
+          Story.succeed(Provider.interruptTurn),
+          Story.emit(Provider.turnInterrupted(thread)),
+          Story.advance("1 minute"),
+          Story.runs(thread, ["interrupted"]),
+        );
+      });
+
+      it.effect("ends the wait when the provider disconnects, and runs the steer once", () => {
+        const thread = Thread.ref("buffered-restart-disconnected");
+        return bufferedRestartOnly(
+          answerOvertakesRestart(thread),
+          Story.emit(Provider.streamFailed(thread, { cause: "provider process exited" })),
+          // Nothing waits on text a dead provider will never finish: the restart goes on and
+          // carries the steer into one replacement turn.
+          Story.advance("1 minute"),
+          Story.turnStarts(thread, "also fans"),
+          Story.emit(Provider.turnCompleted(thread)),
+          Story.runs(thread, ["completed"]),
+          userTexts(thread, ["write it up", "also fans"]),
+        );
+      });
+
+      // A provider whose steer joins after the current step never cuts text off, so it is not held
+      // back. Its steer must still reach the thread once, as a read steer or as the next turn.
+      const joinsAfterStep = Story.make({
+        name: "steer-final-answer-joins-turn-buffering",
+        providers: {
+          codex: {
+            driver: "codex",
+            capabilities: { turns: { supportsSteeringByInterruptRestart: false } },
+          },
+        },
+      });
+      it.effect("delivers a steer into the turn once, with the answer written through", () => {
+        const thread = Thread.ref("buffered-joins-read");
+        return joinsAfterStep(
+          Story.runningTurn(thread, "write it up"),
+          write(thread, { streaming: true }),
+          Story.when(Thread.steer(thread, "also fans")),
+          Story.call(Provider.steerTurn, { threadId: thread, text: "also fans" }),
+          Story.succeed(Provider.steerTurn),
+          Story.emit(Provider.steerUpdated(thread, { status: "completed" })),
+          write(thread, { streaming: false, phase: "final_answer" }),
+          Story.emit(Provider.turnCompleted(thread)),
+          // Taken by the live turn: no second turn, and the one reply is whole.
+          Story.runs(thread, ["completed"]),
+          userTexts(thread, ["write it up", "also fans"]),
+          Story.projection(thread, (projection) => {
+            const replies = projection.turnItems.filter(
+              (item) => item.type === "assistant_message",
+            );
+            assert.deepEqual(
+              replies.map((item) => item.status),
+              ["completed"],
+            );
+          }),
+        );
+      });
+
+      it.effect(
+        "runs a steer such a provider declined while text streamed, once, afterwards",
+        () => {
+          const thread = Thread.ref("buffered-joins-declined");
+          return joinsAfterStep(
+            Story.runningTurn(thread, "write it up"),
+            write(thread, { streaming: true }),
+            Story.when(Thread.steer(thread, "also fans")),
+            Story.call(Provider.steerTurn, { threadId: thread, text: "also fans" }),
+            Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+            write(thread, { streaming: false, phase: "final_answer" }),
+            Story.emit(Provider.turnCompleted(thread)),
+            Story.turnStarts(thread, "also fans"),
+            Story.emit(Provider.turnCompleted(thread)),
+            Story.runs(thread, ["completed", "completed"]),
+            userTexts(thread, ["write it up", "also fans"]),
+          );
+        },
+      );
+
+      it.effect("declines at delivery a steer the answer overtook, and runs it once after", () => {
+        const thread = Thread.ref("buffered-late-race");
+        return buffered(
+          Story.runningTurn(thread, "write it up"),
+          // The answer starts after the server decided to steer and before the provider is asked.
+          Story.emit(Provider.answerStartsAfterNextCheck(thread)),
+          Story.when(Thread.steer(thread, "also fans")),
+          Story.runs(thread, ["running", "queued"]),
+          Story.emit(Provider.turnCompleted(thread)),
+          Story.turnStarts(thread, "also fans"),
+          Story.emit(Provider.turnCompleted(thread)),
+          Story.runs(thread, ["completed", "completed"]),
+          userTexts(thread, ["write it up", "also fans"]),
+        );
+      });
+    });
+
+    it.effect("still stops a turn that is writing its answer", () => {
+      const thread = Thread.ref("stop-while-answering");
+      return streamed(
+        Story.runningTurn(thread, "write it up"),
+        write(thread, { streaming: true, phase: "final_answer" }),
+        Story.when(Thread.stop(thread)),
+        Story.turnInterrupts(thread),
+        Story.runs(thread, ["interrupted"]),
+      );
+    });
+  });
 });

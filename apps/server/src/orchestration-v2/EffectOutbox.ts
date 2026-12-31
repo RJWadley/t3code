@@ -91,6 +91,8 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     providerTurnId: ProviderTurnId,
     interruptedAttemptId: RunAttemptId,
     runId: RunId,
+    /** A steer's restart: wait for an answer being written to end before interrupting. */
+    awaitAnswerEnd: Schema.optional(Schema.Boolean),
     sessionTransition: Schema.optional(
       Schema.Union([
         Schema.Struct({

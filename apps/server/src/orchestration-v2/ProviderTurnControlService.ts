@@ -23,6 +23,7 @@ import * as Stream from "effect/Stream";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import { finalAnswerMayBeWriting } from "./AnswerInProgress.ts";
 import * as EventSink from "./EventSink.ts";
 import { markMovesTold, readUntoldMoves, withLeadNote, withUntoldMoves } from "./lead.ts";
 import {
@@ -103,6 +104,8 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly providerThreadId: ProviderThreadId;
     readonly providerTurnId: ProviderTurnId;
     readonly interruptedAttemptId: RunAttemptId;
+    /** A steer's restart waits for text being written to end first, so the answer is not cut off. */
+    readonly awaitAnswerEnd?: boolean;
   }) => Effect.Effect<void, ProviderTurnControlError>;
 }
 
@@ -412,6 +415,23 @@ export const layer: Layer.Layer<
             return;
           }
 
+          if (input.awaitAnswerEnd === true && loaded.session.value.untilAnswerEnds !== undefined) {
+            // Ends with the text, the turn or the session, so Stop or a dead provider cannot hang it.
+            yield* quiescence.waiting(
+              Effect.raceFirst(
+                loaded.session.value.untilAnswerEnds(loaded.providerThread),
+                awaitSettled(input.threadId, {
+                  providerThreadId: input.providerThreadId,
+                  providerTurnId: input.providerTurnId,
+                  attemptId: input.interruptedAttemptId,
+                }),
+              ),
+            );
+            // The turn can end on its own while the answer finishes; then nothing is left to interrupt.
+            const current = yield* load({ ...input, operation: "restart" });
+            if (Option.isNone(current.session) || current.providerTurn.status !== "running") return;
+          }
+
           yield* loaded.session.value.interruptTurn({
             providerThread: loaded.providerThread,
             providerTurnId: loaded.providerTurn.id,
@@ -493,73 +513,99 @@ export const layer: Layer.Layer<
             lead == null
               ? steerText
               : withUntoldMoves(withLeadNote(steerText, storedMessage), untoldMoves);
-          yield* loaded.session.value
-            .steerTurn({
-              threadId: input.threadId,
-              runId: run.id,
-              providerThread: loaded.providerThread,
-              providerTurnId: loaded.providerTurn.id,
-              ...(input.modelSelection === undefined
-                ? {}
-                : { modelSelection: input.modelSelection }),
-              ...(appContext.length === 0 ? {} : { appContext }),
-              ...(isLaunchCompletion(storedMessage) ? { requeuedIfUnread: true } : {}),
-              ...(isContextMilestoneNotice(storedMessage) ? { declineDuringAnswer: true } : {}),
-              message: {
-                messageId: message.id,
-                text: leadText,
-                attachments: message.attachments,
-                createdBy: message.createdBy,
-                creationSource: message.creationSource,
-                ...(message.delegatedCompletion === undefined
+          // The answer can start after the steer was accepted and before it is delivered. A steer
+          // that finds one being written is declined, so it runs as the next turn, once, and never
+          // restarts the response in progress.
+          const storedAnswer = yield* projections.getThreadRecords(input.threadId, ["turnItems"], {
+            turnItemRunIds: [run.id],
+            turnItemTypes: ["assistant_message"],
+          });
+          const answerWritten = finalAnswerMayBeWriting(
+            storedAnswer.turnItems.flatMap((item) =>
+              item.type === "assistant_message" ? [item] : [],
+            ),
+          );
+          const answerBeingWritten =
+            answerWritten ||
+            (loaded.session.value.writingAnswer !== undefined &&
+              (yield* loaded.session.value.writingAnswer(loaded.providerThread)));
+          const declineWhileAnswering = answerBeingWritten
+            ? Effect.fail(
+                new ProviderTurnControlError({
+                  threadId: input.threadId,
+                  operation: "steer",
+                  providerTurnId: input.providerTurnId,
+                  steerDeclined: true,
+                  cause: "The final answer is being written; the steer waits for the next turn.",
+                }),
+              )
+            : Effect.void;
+          yield* declineWhileAnswering.pipe(
+            Effect.andThen(
+              loaded.session.value.steerTurn({
+                threadId: input.threadId,
+                runId: run.id,
+                providerThread: loaded.providerThread,
+                providerTurnId: loaded.providerTurn.id,
+                ...(input.modelSelection === undefined
                   ? {}
-                  : { delegatedCompletion: message.delegatedCompletion }),
-                ...(message.scheduledTaskId === undefined
-                  ? {}
-                  : { scheduledTaskId: message.scheduledTaskId }),
-                ...(message.senderThreadId === undefined
-                  ? {}
-                  : { senderThreadId: message.senderThreadId }),
-              },
-            })
-            .pipe(
-              Effect.catchTags({
-                ProviderAdapterSteerDeclinedError: (cause) =>
-                  Effect.fail(
-                    new ProviderTurnControlError({
-                      threadId: input.threadId,
-                      operation: "steer",
-                      providerTurnId: input.providerTurnId,
-                      steerDeclined: true,
-                      cause,
-                    }),
-                  ),
+                  : { modelSelection: input.modelSelection }),
+                ...(appContext.length === 0 ? {} : { appContext }),
+                ...(isLaunchCompletion(storedMessage) ? { requeuedIfUnread: true } : {}),
+                // The adapter alone sees an answer whose text the server has not stored yet.
+                declineDuringAnswer: true,
+                message: {
+                  messageId: message.id,
+                  text: leadText,
+                  attachments: message.attachments,
+                  createdBy: message.createdBy,
+                  creationSource: message.creationSource,
+                  ...(message.delegatedCompletion === undefined
+                    ? {}
+                    : { delegatedCompletion: message.delegatedCompletion }),
+                  ...(message.scheduledTaskId === undefined
+                    ? {}
+                    : { scheduledTaskId: message.scheduledTaskId }),
+                  ...(message.senderThreadId === undefined
+                    ? {}
+                    : { senderThreadId: message.senderThreadId }),
+                },
               }),
-              Effect.catch((cause) =>
-                Effect.gen(function* () {
-                  if (isProviderTurnControlError(cause)) return yield* cause;
-                  const current = yield* projections.getProviderControlContext(
-                    input.threadId,
-                    input,
-                  );
-                  const status = current.providerTurn?.status;
-                  return yield* new ProviderTurnControlError({
+            ),
+            Effect.catchTags({
+              ProviderAdapterSteerDeclinedError: (cause) =>
+                Effect.fail(
+                  new ProviderTurnControlError({
                     threadId: input.threadId,
                     operation: "steer",
                     providerTurnId: input.providerTurnId,
-                    turnCompleted: status === "completed",
+                    steerDeclined: true,
                     cause,
-                  });
-                }),
-              ),
-              Effect.tapError((error) =>
-                isProviderTurnControlError(error) &&
-                (error.steerDeclined === true || error.turnCompleted === true) &&
-                isContextMilestoneNotice(storedMessage)
-                  ? markContextNoticeDropped(input.threadId, storedMessage.id)
-                  : Effect.void,
-              ),
-            );
+                  }),
+                ),
+            }),
+            Effect.catch((cause) =>
+              Effect.gen(function* () {
+                if (isProviderTurnControlError(cause)) return yield* cause;
+                const current = yield* projections.getProviderControlContext(input.threadId, input);
+                const status = current.providerTurn?.status;
+                return yield* new ProviderTurnControlError({
+                  threadId: input.threadId,
+                  operation: "steer",
+                  providerTurnId: input.providerTurnId,
+                  turnCompleted: status === "completed",
+                  cause,
+                });
+              }),
+            ),
+            Effect.tapError((error) =>
+              isProviderTurnControlError(error) &&
+              (error.steerDeclined === true || error.turnCompleted === true) &&
+              isContextMilestoneNotice(storedMessage)
+                ? markContextNoticeDropped(input.threadId, storedMessage.id)
+                : Effect.void,
+            ),
+          );
           if (untoldMoves.length === 0) return;
           // The message is out. Saying it twice is better than sending the message again.
           yield* markMovesTold(projections, storedMessage, untoldMoves).pipe(

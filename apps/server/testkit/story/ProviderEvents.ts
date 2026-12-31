@@ -238,6 +238,22 @@ export const ProviderEvents = {
       }),
     ),
 
+  /** The model starts writing its answer right after the next time the server asks. */
+  answerStartsAfterNextCheck: (threadId: ThreadId, item?: StoryTurnItem) =>
+    builder(
+      threadId,
+      "answer starts after the next check",
+      Effect.fn("Story.Provider.answerStartsAfterNextCheck")(function* (turn, ctx) {
+        turn.writing.startsAfterRead = true;
+        // With an item, the adapter's event stream carries the text, as a real provider's would.
+        turn.writing.eventsAfterRead =
+          item === undefined
+            ? []
+            : (yield* ProviderEvents.turnItem(threadId, item).build(turn, ctx)).events;
+        return { events: [] };
+      }),
+    ),
+
   turnCompletedSnapshot: (threadId: ThreadId) =>
     builder(
       threadId,

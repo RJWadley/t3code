@@ -24,6 +24,7 @@ import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -1476,6 +1477,58 @@ describe("CursorAdapter", () => {
           "tool_call:completed",
         ],
       );
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  it.effect("shows Cursor text being written to the answer watch, until a tool starts", () =>
+    Effect.gen(function* () {
+      const text = (value: string): InteractionUpdate => ({ type: "text-delta", text: value });
+      const { harness, thread } = yield* openCursorHarness({
+        agentId: "native-cursor-writing",
+        onSend: ({ emitDelta, agentId }) =>
+          Effect.succeed({
+            agentId,
+            runId: "native-cursor-writing-run",
+            wait: Effect.gen(function* () {
+              for (const value of ["Let me ", "check it."]) yield* emitDelta(text(value));
+              yield* emitDelta(toolDelta("tool-call-started", "read-1", readTool("a.txt")));
+              yield* emitDelta(
+                toolDelta("tool-call-completed", "read-1", readTool("a.txt", "ok\n")),
+              );
+              for (const value of ["It ", "looks good."]) yield* emitDelta(text(value));
+              return cursorRunResult("finished");
+            }),
+            cancel: Effect.void,
+          }),
+      });
+      yield* thread.turn("hi");
+      const timeline = AdapterHarness.answerTimeline(
+        harness.events(),
+        thread.currentProviderThread(),
+      );
+      const isText = (entry: (typeof timeline)[number]) =>
+        entry.event.type === "turn_item.updated" &&
+        entry.event.turnItem.type === "assistant_message";
+      const streaming = timeline.filter(
+        (entry) =>
+          entry.event.type === "turn_item.updated" &&
+          entry.event.turnItem.type === "assistant_message" &&
+          entry.event.turnItem.streaming,
+      );
+      // The adapter reports text before it is complete, whatever the server's buffering does with it.
+      assert.isAbove(streaming.length, 0);
+      assert.isTrue(streaming.every((entry) => entry.writing));
+      // The first text is finished before its tool call starts, so a steer may go in there.
+      const toolStart = timeline.find(
+        (entry) =>
+          entry.event.type === "turn_item.updated" &&
+          !isText(entry) &&
+          entry.event.turnItem.type !== "reasoning" &&
+          entry.event.turnItem.type !== "user_message" &&
+          entry.event.turnItem.status === "running",
+      );
+      assert.isFalse(toolStart?.writing);
+      assert.isFalse(timeline.at(-1)?.writing);
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 

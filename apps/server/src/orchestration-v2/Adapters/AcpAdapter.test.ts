@@ -1831,6 +1831,57 @@ describe("AcpAdapter", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each([
+    { label: "unnamed", id: undefined },
+    { label: "named", id: "msg-1" },
+  ])(
+    "shows $label ACP text being written, before the server's turn buffering, until a tool starts",
+    ({ id }) =>
+      Effect.gen(function* () {
+        const acp = yield* openAcpHarness({
+          runtime: {
+            onPrompt: Effect.fn("writingWatch.onPrompt")(function* (_p, _o, ctrl) {
+              yield* emit(
+                ctrl,
+                u.msg("Let me check ", id),
+                u.msg("the config file.", id),
+                u.tc("t1", "Read config.json", "read", "in_progress"),
+                u.done("t1"),
+                u.msg("The config ", id === undefined ? undefined : "msg-2"),
+                u.msg("looks good.", id === undefined ? undefined : "msg-2"),
+              );
+              return END_TURN;
+            }),
+          },
+        });
+        yield* acp.thread.turn("go");
+        const timeline = AdapterHarness.answerTimeline(
+          acp.harness.events(),
+          acp.thread.currentProviderThread(),
+        );
+        const text = (entry: (typeof timeline)[number]) =>
+          entry.event.type === "turn_item.updated" &&
+          entry.event.turnItem.type === "assistant_message"
+            ? entry.event.turnItem
+            : undefined;
+        const streaming = timeline.filter((entry) => text(entry)?.streaming === true);
+        // The adapter reports text before it is complete, and the watch sees it as an answer.
+        assert.isAbove(streaming.length, 0);
+        assert.isTrue(streaming.every((entry) => entry.writing));
+        // Text that a tool call followed is finished, so a steer may go in between.
+        const toolStart = timeline.find(
+          (entry) =>
+            entry.event.type === "turn_item.updated" &&
+            entry.event.turnItem.type !== "assistant_message" &&
+            entry.event.turnItem.type !== "reasoning" &&
+            entry.event.turnItem.type !== "user_message" &&
+            entry.event.turnItem.status === "running",
+        );
+        assert.isFalse(toolStart?.writing);
+        assert.isFalse(timeline.at(-1)?.writing);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect(
     "reopens a named assistant message intact when an interleaved tool call runs mid-message",
     () =>

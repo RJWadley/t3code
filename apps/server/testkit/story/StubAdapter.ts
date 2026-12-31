@@ -79,7 +79,12 @@ export interface StubTurn {
   readonly carriedSteerMessageIds: ReadonlyArray<MessageId>;
   readonly contextDeferred?: true;
   /** Whether the model is writing its answer, as the adapter alone knows; stories set it. */
-  readonly writing: { current: boolean };
+  readonly writing: {
+    current: boolean;
+    startsAfterRead: boolean;
+    /** Delivered to the event stream when `startsAfterRead` fires, so the watch sees the text. */
+    eventsAfterRead: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>;
+  };
 }
 
 const capabilitiesOf = (config: StoryProviderConfig): OrchestrationV2ProviderCapabilities => ({
@@ -175,7 +180,7 @@ export const make = (input: {
           runOrdinal: turn.runOrdinal,
           startedAt,
           session: events,
-          writing: { current: false },
+          writing: { current: false, startsAfterRead: false, eventsAfterRead: [] },
           carriedSteerMessageIds:
             "message" in turn ? (turn.message.carriedSteerMessageIds ?? []) : [],
           ...(contextDeferred ? { contextDeferred: true } : {}),
@@ -199,11 +204,23 @@ export const make = (input: {
         reportsSteerAcceptance: input.config.reportsSteerAcceptance === true,
         reportsLaunchNoticeReads: input.config.reportsLaunchNoticeReads === true,
         writingAnswer: (providerThread) =>
-          Effect.sync(
-            () =>
-              providerThread.appThreadId !== null &&
-              turns.get(providerThread.appThreadId)?.writing.current === true,
-          ),
+          Effect.sync(() => {
+            const turn =
+              providerThread.appThreadId === null
+                ? undefined
+                : turns.get(providerThread.appThreadId);
+            if (turn === undefined) return false;
+            const { writing } = turn;
+            const answering = writing.current;
+            // The answer begins right after this read, as in a race with a steer in flight.
+            if (writing.startsAfterRead) {
+              writing.startsAfterRead = false;
+              writing.current = true;
+              Queue.offerAllUnsafe(turn.session, writing.eventsAfterRead);
+              writing.eventsAfterRead = [];
+            }
+            return answering;
+          }),
         ...(input.config.backgroundTasksEndWithProcess === true
           ? { backgroundTasksEndWithProcess: true as const }
           : {}),
@@ -315,6 +332,7 @@ export const make = (input: {
               messageId: steer.message.messageId,
               text: steer.message.text,
               requeuedIfUnread: steer.requeuedIfUnread === true,
+              declineDuringAnswer: steer.declineDuringAnswer === true,
               delegatedCompletion: steer.message.delegatedCompletion !== undefined,
               raw: steer,
             })
@@ -325,6 +343,9 @@ export const make = (input: {
               ...threadOf(interrupt.providerThread),
               providerTurnId: interrupt.providerTurnId,
               requestRuntimeRestart: interrupt.requestRuntimeRestart,
+              answerWriting:
+                interrupt.providerThread.appThreadId !== null &&
+                turns.get(interrupt.providerThread.appThreadId)?.writing.current === true,
               raw: interrupt,
             })
             .pipe(Effect.asVoid),

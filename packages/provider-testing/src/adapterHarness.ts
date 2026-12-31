@@ -36,6 +36,8 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import { makeAnswerWatch } from "@t3tools/provider-core/server/answerWatch";
+
 import * as TestProviderHost from "./TestProviderHost.ts";
 
 export class AdapterHarnessWaitError extends Schema.TaggedError<AdapterHarnessWaitError>()(
@@ -68,6 +70,22 @@ export class AdapterHarnessInvariantError extends Schema.TaggedError<AdapterHarn
  * Standard host + provider-core test layer with zero mocks:
  * `IdAllocator`, `McpProviderSessions`, `TestProviderHost`, `NodeServices`, `NodeCrypto`.
  */
+/**
+ * What the orchestrator's answer watch reads from an adapter's raw events, after each one. The
+ * server's streaming buffer withholds assistant text in `turn` mode, so a steer or restart can
+ * only be held back if these events show the text being written.
+ */
+export const answerTimeline = (
+  events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
+  providerThread: { readonly id: string; readonly appThreadId: string | null },
+) => {
+  const watch = makeAnswerWatch();
+  return events.map((event) => {
+    watch.observe(event);
+    return { event, writing: watch.writing(providerThread) };
+  });
+};
+
 export const testLayer = (options?: TestProviderHost.TestProviderHostOptions) =>
   Layer.mergeAll(
     IdAllocator.layer,

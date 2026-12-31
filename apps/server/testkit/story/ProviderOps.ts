@@ -69,6 +69,7 @@ export interface SteerTurnCallView extends CallViewBase {
   readonly messageId: MessageId;
   readonly text: string;
   readonly requeuedIfUnread: boolean;
+  readonly declineDuringAnswer: boolean;
   readonly delegatedCompletion: boolean;
   readonly raw: ProviderAdapter.ProviderAdapterSteerInput;
 }
@@ -77,6 +78,8 @@ export interface InterruptTurnCallView extends CallViewBase {
   readonly providerThreadId: ProviderThreadId;
   readonly providerTurnId: ProviderTurnId;
   readonly requestRuntimeRestart: boolean | undefined;
+  /** Whether the stub's model was writing its answer when the interrupt arrived. */
+  readonly answerWriting: boolean;
   readonly raw: ProviderAdapter.ProviderAdapterInterruptInput;
 }
 

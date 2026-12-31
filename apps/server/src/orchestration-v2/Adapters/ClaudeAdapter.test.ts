@@ -392,6 +392,7 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
       readonly creationSource?: ProviderAdapter.ProviderAdapterTurnMessage["creationSource"];
       readonly scheduledTaskId?: ScheduledTaskId;
       readonly requeuedIfUnread?: boolean;
+      readonly declineDuringAnswer?: boolean;
     } = {},
   ) =>
     harness.session.steerTurn({
@@ -403,6 +404,9 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
         nativeTurnId: `turn:${turn.attemptId}`,
       }),
       ...(opts.requeuedIfUnread === undefined ? {} : { requeuedIfUnread: opts.requeuedIfUnread }),
+      ...(opts.declineDuringAnswer === undefined
+        ? {}
+        : { declineDuringAnswer: opts.declineDuringAnswer }),
       message: {
         createdBy: "user",
         creationSource: opts.creationSource ?? "web",
@@ -7362,6 +7366,56 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       );
       assert.equal(replies.at(-1)?.text, "First paragraph.\n\nSecond paragraph.");
       assert.equal(replies.at(-1)?.status, "completed");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("takes a steer while the final answer streams, without splitting or ending it", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const turn = yield* h.startTurn("Write two paragraphs");
+      const delta = (text: string) =>
+        F.streamDelta({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text },
+        });
+      yield* h.claude.emitAll([
+        F.streamDelta({ type: "message_start", message: { id: "text-message" } }),
+        F.streamDelta({
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "text", text: "" },
+        }),
+        delta("First paragraph.\n\n"),
+      ]);
+      // Every steer asks the adapter to decline one that would restart the response in progress.
+      // Claude queues it behind the reply (priority "next"), so it has nothing to decline.
+      yield* h.steerTurn(turn, "also fans went brrrr", {
+        messageId: MessageId.make("message-steer-fans"),
+        declineDuringAnswer: true,
+      });
+      yield* h.claude.emitAll([
+        delta("Second paragraph."),
+        F.streamDelta({ type: "content_block_stop", index: 0 }),
+        F.assistantText("First paragraph.\n\nSecond paragraph.", { messageId: "text-message" }),
+        F.result({ result: "", userMessageUuid: h.claude.promptUuid(0) }),
+      ]);
+      yield* h.harness.awaitEventOf(
+        "turn_item.updated",
+        (e) => e.turnItem.type === "assistant_message" && e.turnItem.status === "completed",
+      );
+      const replies = h.harness
+        .eventsOf("turn_item.updated")
+        .flatMap((e) => (e.turnItem.type === "assistant_message" ? [e.turnItem] : []));
+      // One reply, written through and completed whole: the steer never cut or reopened it.
+      assert.deepEqual(
+        [...new Set(replies.map((i) => i.nativeItemRef?.nativeId))],
+        ["text-message:text:0"],
+      );
+      assert.equal(replies.at(-1)?.text, "First paragraph.\n\nSecond paragraph.");
+      assert.equal(replies.at(-1)?.status, "completed");
+      assert.isFalse(replies.some((i) => i.status === "interrupted" || i.status === "cancelled"));
+      assert.equal(h.harness.eventsOf("steer.updated").at(0)?.status, "pending");
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

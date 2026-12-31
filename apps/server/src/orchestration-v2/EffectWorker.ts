@@ -520,6 +520,7 @@ export const layerExecutor: Layer.Layer<
                 providerThreadId: request.providerThreadId,
                 providerTurnId: request.providerTurnId,
                 interruptedAttemptId: request.interruptedAttemptId,
+                ...(request.awaitAnswerEnd === true ? { awaitAnswerEnd: true } : {}),
                 ...(transition?.type === "replace"
                   ? { replacementProviderSessionId: transition.replacementProviderSessionId }
                   : {}),

@@ -384,16 +384,16 @@ describe("Spec: Context milestone reminders", () => {
       ),
     );
 
-    it.effect("still delivers a user's steer into a final answer being written", () =>
+    it.effect("holds a user's steer until the final answer being written has ended", () =>
       streamed(
         Story.runningTurn(worker, "research it"),
         message("final", { streaming: true, phase: "final_answer" }),
         Story.when(Thread.steer(worker, "also check the Wear flags")),
-        Story.call(Provider.steerTurn, { threadId: worker, text: "also check the Wear flags" }),
-        Story.succeed(Provider.steerTurn),
-        Story.emit(Provider.steerUpdated(worker, { status: "completed" })),
+        Story.runs(worker, ["running", "queued"]),
         Story.emit(Provider.turnCompleted(worker)),
-        Story.runs(worker, ["completed"]),
+        Story.turnStarts(worker, "also check the Wear flags"),
+        Story.emit(Provider.turnCompleted(worker)),
+        Story.runs(worker, ["completed", "completed"]),
       ),
     );
   });
@@ -459,16 +459,16 @@ describe("Spec: Context milestone reminders", () => {
       ),
     );
 
-    it.effect("never holds back a user's steer", () =>
+    it.effect("holds a user's steer too, until the answer ends", () =>
       story(
         Story.runningTurn(worker, "research it"),
         Story.emit(Provider.answerWriting(worker, true)),
         Story.when(Thread.steer(worker, "also check the Wear flags")),
-        Story.call(Provider.steerTurn, { threadId: worker, text: "also check the Wear flags" }),
-        Story.succeed(Provider.steerTurn),
-        Story.emit(Provider.steerUpdated(worker, { status: "completed" })),
+        Story.runs(worker, ["running", "queued"]),
         Story.emit(Provider.turnCompleted(worker)),
-        Story.runs(worker, ["completed"]),
+        Story.turnStarts(worker, "also check the Wear flags"),
+        Story.emit(Provider.turnCompleted(worker)),
+        Story.runs(worker, ["completed", "completed"]),
       ),
     );
   });

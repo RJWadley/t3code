@@ -990,6 +990,58 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
     }),
   );
 
+  it.effect("shows OpenCode text being written to the answer watch, until a tool starts", () =>
+    Effect.gen(function* () {
+      const { harness, thread, push, promptIds } = yield* openHarness({ suffix: "answer-watch" });
+      const turn = yield* thread.startTurn("hello");
+      const prompt = promptIds[0]!;
+      yield* push(ev.user(prompt), ev.status("busy"), ev.asst("msg_a", "root", prompt));
+      yield* push(ev.text("t1", "msg_a", "Let me check", "root", { time: { start: 3 } }));
+      yield* TestClock.adjust("50 millis");
+      yield* push(
+        ev.text("t1", "msg_a", "Let me check the file.", "root", { time: { start: 3, end: 4 } }),
+      );
+      yield* push(
+        ev.tool(
+          "call-1",
+          "read",
+          { status: "running", input: { filePath: "a.txt" }, time: { start: 5 } },
+          "root",
+          "msg_a",
+        ),
+      );
+      yield* push(ev.text("t2", "msg_a", "It looks", "root", { time: { start: 6 } }));
+      yield* TestClock.adjust("50 millis");
+      yield* push(ev.status("idle"));
+      yield* turn.awaitTerminal();
+
+      const timeline = AdapterHarness.answerTimeline(
+        harness.events(),
+        thread.currentProviderThread(),
+      );
+      const streaming = timeline.filter(
+        (entry) =>
+          entry.event.type === "turn_item.updated" &&
+          entry.event.turnItem.type === "assistant_message" &&
+          entry.event.turnItem.streaming,
+      );
+      // The adapter reports text while it is written, even though the server may buffer it.
+      assert.isAbove(streaming.length, 0);
+      assert.isTrue(streaming.every((entry) => entry.writing));
+      // The first text is complete before its tool call starts, so a steer may go in there.
+      const toolStart = timeline.find(
+        (entry) =>
+          entry.event.type === "turn_item.updated" &&
+          entry.event.turnItem.type !== "assistant_message" &&
+          entry.event.turnItem.type !== "reasoning" &&
+          entry.event.turnItem.type !== "user_message" &&
+          entry.event.turnItem.status === "running",
+      );
+      assert.isFalse(toolStart?.writing);
+      assert.isFalse(timeline.at(-1)?.writing);
+    }),
+  );
+
   it.effect(
     "surfaces usage-limit retries with their reset time and keeps them on terminal failure",
     () =>

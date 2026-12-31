@@ -237,6 +237,7 @@ import {
   restartContinuationBlockReason,
   runOutcome,
 } from "./RestartBackgroundNote.ts";
+import { finalAnswerMayBeWriting } from "./AnswerInProgress.ts";
 import { modelIsAnswering } from "./ContextMilestones.ts";
 import {
   isBufferedProviderNotification,
@@ -8143,6 +8144,43 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
+  /**
+   * Whether a steer into the run would cut off its final answer: the stored assistant text says
+   * so, or the adapter's live state does for text the server has not stored yet. Such a steer
+   * takes the next turn instead, so it never interrupts the answer.
+   */
+  const finalAnswerBeingWritten = Effect.fn("Orchestrator.finalAnswerBeingWritten")(function* (
+    command: Pick<OrchestrationV2ServerCommand, "commandId" | "type"> & {
+      readonly threadId: ThreadId;
+    },
+    run: { readonly id: RunId; readonly providerThreadId: ProviderThreadId | null },
+  ) {
+    const records = yield* projectionStore
+      .getThreadRecords(command.threadId, ["turnItems", "providerThreads"], {
+        turnItemRunIds: [run.id],
+        turnItemTypes: ["assistant_message"],
+        ...(run.providerThreadId === null ? {} : { providerThreadIds: [run.providerThreadId] }),
+      })
+      .pipe(mapDispatchError(command));
+    if (
+      finalAnswerMayBeWriting(
+        records.turnItems.flatMap((item) => (item.type === "assistant_message" ? [item] : [])),
+      )
+    ) {
+      return true;
+    }
+    const providerThread = records.providerThreads.find(
+      (candidate) => candidate.id === run.providerThreadId,
+    );
+    if (providerThread?.providerSessionId == null) return false;
+    const session = yield* providerSessions
+      .get(providerThread.providerSessionId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    return Option.isSome(session) && session.value.writingAnswer !== undefined
+      ? yield* session.value.writingAnswer(providerThread)
+      : false;
+  });
+
   const refuseAboveDispatchModeLimit = Effect.fn("orchestrationV2.dispatch.refuseAboveModeLimit")(
     function* (
       command: OrchestrationV2ServerCommand,
@@ -9480,6 +9518,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerTurnId: providerTurn.id,
           interruptedAttemptId,
           runId: targetRun.id,
+          // An explicit restart replaces the turn at once; a steer must not cut off its answer.
+          ...(input.forceRestart ? {} : { awaitAnswerEnd: true }),
           ...(restartSessionTransition === null
             ? {}
             : { sessionTransition: restartSessionTransition }),
@@ -10156,6 +10196,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchMode = { type: "start_immediately" };
       }
     }
+    // No steer, from a person, an agent or the server, may cut off the final answer being
+    // written. It waits in the queue and starts as the next turn once the answer has ended.
+    // An explicit restart or Stop still interrupts: only a steer is held back.
+    if (dispatchMode.type === "steer_active") {
+      const targetRunId = dispatchMode.targetRunId;
+      const target = projection.runs.find((run) => run.id === targetRunId);
+      if (
+        target !== undefined &&
+        isActiveRun(target) &&
+        (yield* finalAnswerBeingWritten(command, target))
+      ) {
+        dispatchMode = { type: "queue_after_active" };
+      }
+    }
     // Stop leaves the run reading as running until its provider stops. A plain send, user
     // composer steer or async answer in that window queues behind the stopped queue, or the
     // agent never receives it. Like any user send it releases the hold, except an answer.
@@ -10478,30 +10532,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const activeMessage = projection.messages.find(
         (message) => message.id === active?.userMessageId,
       );
-      // A steer restarts the model's response, so a reminder never lands on one being written.
-      // Read under the lock: the usage that triggered it can be many seconds old.
+      // A steer restarts the model's response, so a notice never lands on one being written. A
+      // reminder also waits out narration between messages. Read under the lock: the usage that
+      // triggered a reminder can be many seconds old.
       const answering =
-        contextNotice && active !== undefined
-          ? modelIsAnswering(
-              (yield* projectionStore
-                .getThreadRecords(command.threadId, ["turnItems"], {
-                  turnItemRunIds: [active.id],
-                  turnItemTypes: ["assistant_message"],
-                })
-                .pipe(mapDispatchError(command))).turnItems.flatMap((item) =>
-                item.type === "assistant_message" ? [item] : [],
-              ),
-            )
-          : false;
+        active === undefined
+          ? false
+          : contextNotice
+            ? modelIsAnswering(
+                (yield* projectionStore
+                  .getThreadRecords(command.threadId, ["turnItems"], {
+                    turnItemRunIds: [active.id],
+                    turnItemTypes: ["assistant_message"],
+                  })
+                  .pipe(mapDispatchError(command))).turnItems.flatMap((item) =>
+                  item.type === "assistant_message" ? [item] : [],
+                ),
+              )
+            : yield* finalAnswerBeingWritten(command, active);
       if (
         active !== undefined &&
         activeTurn !== undefined &&
         providerThread?.providerSessionId != null &&
         (!goalNotice || providerThread.goal?.status === "active") &&
+        !answering &&
         // The reminder quotes one run's usage and waits for no question to be answered.
         (!contextNotice ||
           (active.id === command.notification?.sourceRunId &&
-            !answering &&
             !projection.runtimeRequests.some((request) => request.status === "pending"))) &&
         (!launchNotice ||
           unattendedSteerAllowed(
@@ -16230,7 +16287,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             Effect.orElseSucceed(() => false),
           )
         : false;
-    if (isCommand || needsOwnTurn || answerForAnotherSession || restartAttempt !== undefined) {
+    // Send now never cuts off the final answer being written; the message runs right after it.
+    // An explicit interrupt for a skill still does, like Stop.
+    const answerBeingWritten =
+      restartAttempt === undefined && !isCommand && target !== undefined && isLiveRun(target)
+        ? yield* finalAnswerBeingWritten(command, target)
+        : false;
+    if (
+      isCommand ||
+      needsOwnTurn ||
+      answerForAnotherSession ||
+      answerBeingWritten ||
+      restartAttempt !== undefined
+    ) {
       if (command.unattended === true) return yield* unattendedRefusal;
       if (goalCommand !== null) {
         yield* ensureGoalCommandSupported(command, queuedMessage, modelSelection.instanceId);
@@ -16279,9 +16348,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? "Commands can't be sent into a running turn; it will run next."
             : answerForAnotherSession
               ? "An answer to a scheduled task's question can't join the running turn; it will run next."
-              : queue[0]?.id === queuedRun.id
-                ? SKILL_REQUIRES_NEW_TURN
-                : "This skill will run after earlier queued work finishes.",
+              : answerBeingWritten && !needsOwnTurn
+                ? "The agent is writing its final answer; this message will run when the turn ends."
+                : queue[0]?.id === queuedRun.id
+                  ? SKILL_REQUIRES_NEW_TURN
+                  : "This skill will run after earlier queued work finishes.",
         });
       }
       return yield* stopRunForQueuedCommand({

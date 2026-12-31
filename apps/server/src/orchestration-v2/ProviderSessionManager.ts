@@ -99,6 +99,7 @@ import {
   withRosterTask,
 } from "./RestartBackgroundNote.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
+import { type AnswerWatch, makeAnswerWatch } from "@t3tools/provider-core/server/answerWatch";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -417,6 +418,8 @@ interface LiveSessionEntry {
   readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
   readonly exposedRuntime: ProviderAdapter.ProviderAdapterSessionRuntime;
   readonly eventSubscribers: Ref.Ref<ReadonlyMap<number, SessionSubscriber>>;
+  /** Reads the raw adapter events, before any streaming buffer, to know an answer is being written. */
+  readonly answerWatch: AnswerWatch;
   readonly preparingCompactions: Ref.Ref<number>;
   /** Native ids of prepared copies not yet applied or discarded. */
   readonly readyCompactions: Ref.Ref<ReadonlySet<string>>;
@@ -3265,6 +3268,7 @@ export const layerWithOptions = (
         eventSubscribers: LiveSessionEntry["eventSubscribers"],
         preparingCompactions: LiveSessionEntry["preparingCompactions"],
         readyCompactions: LiveSessionEntry["readyCompactions"],
+        answerWatch: AnswerWatch,
       ): ProviderAdapter.ProviderAdapterSessionRuntime => {
         const providerSessionId = runtime.providerSessionId;
         const prepareCompaction = runtime.prepareCompaction;
@@ -3369,6 +3373,15 @@ export const layerWithOptions = (
             return runtime.providerSession;
           },
           subscribeEvents,
+          // The adapter's own probe knows an answer before its text arrives. The watch adds what the
+          // streaming buffer hides, for providers whose steer restarts the turn; the others join
+          // the running turn after its current step and never cut text off.
+          writingAnswer: (providerThread) =>
+            runtime.providerSession.capabilities.turns.supportsSteeringByInterruptRestart &&
+            answerWatch.writing(providerThread)
+              ? Effect.succeed(true)
+              : (runtime.writingAnswer?.(providerThread) ?? Effect.succeed(false)),
+          untilAnswerEnds: (providerThread) => answerWatch.untilIdle(providerThread),
           events: Stream.unwrap(
             subscribeEvents().pipe(Effect.map((subscription) => subscription.events)),
           ),
@@ -3909,6 +3922,7 @@ export const layerWithOptions = (
           Stream.interruptWhen(Deferred.await(sessionClosed)),
           Stream.runForEach((nativeEvent) => {
             if (shutdownSignal.received) return Effect.void;
+            entry.answerWatch.observe(nativeEvent);
             // Live output bypasses persistence and subscribers so floods cannot delay domain events.
             if (nativeEvent.type === "command_output.delta") {
               return refreshPinnedIdle(entry).pipe(
@@ -4067,6 +4081,8 @@ export const layerWithOptions = (
             );
           }),
           Effect.ensuring(sessionUpdates.cancel),
+          // A dead or released session sends no terminal, so nothing may keep waiting on its text.
+          Effect.ensuring(Effect.sync(() => entry.answerWatch.reset())),
           Effect.exit,
           Effect.flatMap((exit) =>
             Effect.gen(function* () {
@@ -4436,11 +4452,13 @@ export const layerWithOptions = (
               );
               const preparingCompactions = yield* Ref.make(0);
               const readyCompactions = yield* Ref.make<ReadonlySet<string>>(new Set());
+              const answerWatch = makeAnswerWatch();
               const exposedRuntime = decorateRuntime(
                 runtime,
                 eventSubscribers,
                 preparingCompactions,
                 readyCompactions,
+                answerWatch,
               );
               const shared =
                 runtime.providerSession.capabilities.sessions
@@ -4458,6 +4476,7 @@ export const layerWithOptions = (
                 runtime,
                 exposedRuntime,
                 eventSubscribers,
+                answerWatch,
                 preparingCompactions,
                 readyCompactions,
                 requestEventPermit: yield* Semaphore.make(1),
