@@ -22,7 +22,10 @@ version="0.2.$((last+1))"
 if [[ -d "$root/stage/$version" ]]; then
   exec python3 -B "$scripts/local_feed.py" "$version"
 fi
-ref=$(git -C "$repo" ls-remote origin refs/heads/main | cut -f1)
+# fork_sync.py --stack publishes a verified candidate and builds from it instead of main.
+fork_ref="${T3_PERSONAL_FORK_REF:-refs/heads/main}"
+[[ "$fork_ref" =~ ^refs/heads/[A-Za-z0-9._/-]+$ ]]
+ref=$(git -C "$repo" ls-remote origin "$fork_ref" | cut -f1)
 upstream=$(git -C "$repo" remote get-url upstream)
 if [[ -n "${T3_PERSONAL_UPSTREAM_TAG:-}" ]]; then
   # fork_sync.py picked an exact tag (any channel it follows): build that one, not the newest nightly.
@@ -38,7 +41,7 @@ trap 'rm -rf -- "$work"' EXIT
 git clone --quiet --local --no-checkout "$repo" "$work/src"
 cd "$work/src"
 git remote set-url origin "$(git -C "$repo" remote get-url origin)"
-git fetch --no-tags origin main
+git fetch --no-tags origin "$fork_ref"
 git sparse-checkout set --no-cone '/*' '!/.repos/'
 git checkout --detach "$ref"
 git fetch --no-tags "$upstream" "$tag"

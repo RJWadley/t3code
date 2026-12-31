@@ -26,6 +26,13 @@ fork's own commits onto the tag in the same clone; it is only reported as publis
 finishes without conflicts AND lands on exactly the merge's tree, because replaying commit by commit
 loses conflict resolutions that earlier upstream merges hold. Release builds always use the merge.
 
+Stack mode (`--stack`, opt-in, needs the local stack from fork_stack.py): instead of merging, the fork's own
+commits are advanced onto the tag as a real linear rebase (fork_stack.py) and what is published is one
+join commit, parents (previous main, the exact tag), tree of the verified stack. The rewritten stack commits
+stay on this machine and never become public ancestors; main still moves only through `promote`. A
+conflicting feature commit is replaced by its port with `--port OLD=NEW`, or the whole result is pinned to a
+tree a person resolved with `--reference`. `--stack --build` builds from the published candidate.
+
 Exit codes: 0 ok / nothing to do, 2 usage, 3 channel empty, 4 upstream tag moved, 5 blocked
 (conflict or failed gate, reported once per fingerprint), 75 another run holds the lock.
 """
@@ -45,6 +52,8 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+import fork_stack
 
 EX_OK, EX_ERROR, EX_USAGE, EX_EMPTY, EX_MOVED, EX_BLOCKED, EX_BUSY = 0, 1, 2, 3, 4, 5, 75
 
@@ -250,6 +259,7 @@ class Integration:
     rebase: str  # equivalent | diverges | conflict | skipped
     rebase_commit: str | None
     rebase_detail: str
+    stack_head: str | None = None
 
 
 def clone_work(repo: Path, fork_url: str, upstream_url: str, work: Path) -> None:
@@ -283,6 +293,36 @@ def integrate(work: Path, fork_head: str, tag: str, tag_sha: str) -> Integration
     ).stdout.strip()
     rebase, rebase_commit, detail = rehearse_rebase(work, fork_head, tag_sha, tree)
     return Integration("merged", commit, [], rebase, rebase_commit, detail)
+
+
+def integrate_stack(ctx: "Context", work: Path, fork_head: str, tag: str, tag_sha: str, args) -> Integration:
+    """Advance the local patch stack onto the tag and publish only a two-parent join of (main, tag).
+
+    The stack is a real rebase of the fork's commits; what becomes public is one ordinary-looking merge
+    commit whose content is the verified stack tree, so the stack's rewritten commits never leave this machine."""
+    if git("merge-base", "--is-ancestor", fork_head, tag_sha, cwd=work, check=False).returncode == 0:
+        return Integration("fast_forward", tag_sha, [], "skipped", None, "fork has no commits upstream lacks")
+    retry(lambda: git("fetch", "--quiet", "--no-tags", str(ctx.repo), "+refs/stack/*:refs/stack/*", cwd=work))
+    stack = git("rev-parse", "-q", "--verify", fork_stack.STACK_REF, cwd=work, check=False).stdout.strip()
+    if not stack:
+        raise SyncError(EX_ERROR, f"--stack needs the local patch stack ({fork_stack.STACK_REF}); run fork_stack.py build first")
+    synced = git("rev-parse", "-q", "--verify", fork_stack.SYNCED_REF, cwd=work, check=False).stdout.strip() or None
+    try:
+        plan = fork_stack.plan_advance(
+            work, stack=stack, synced=synced, onto=tag_sha, main=fork_head, reference=args.reference,
+            ports=fork_stack.parse_ports(ctx.repo, args.port))
+        commit = fork_stack.make_join(work, main=fork_head, target=tag_sha, stack=plan.result.head,
+                                      message=f"merge: integrate upstream {tag}")
+    except fork_stack.StackError as error:
+        if error.code == fork_stack.EX_CONFLICT:
+            return Integration("conflict", None, error.files, "stack:conflict", None, str(error))
+        if error.code in (fork_stack.EX_DIVERGED, fork_stack.EX_ERROR):
+            return Integration("stack_error", None, [], "stack:refused", None, str(error))
+        raise SyncError(EX_ERROR, str(error)) from error
+    if commit is None:
+        return Integration("stack_error", None, [], "stack:refused", None, "the join would add nothing to main")
+    detail = f"{len(plan.result.outcomes)} stack commits, verified {plan.mode}" + (f", absorbed {len(plan.absorbed)} from main" if plan.absorbed else "")
+    return Integration("merged", commit, [], f"stack:{plan.mode}", None, detail, stack_head=plan.result.head)
 
 
 def rehearse_rebase(work: Path, fork_head: str, tag_sha: str, merge_tree: str) -> tuple[str, str | None, str]:
@@ -330,13 +370,14 @@ class Context:
     channel: str
     upstream: str
     fork_url: str
+    stack: bool = False
 
 
 def make_context(args) -> Context:
     repo = Path(args.repo).resolve()
     upstream = args.upstream or git("remote", "get-url", "upstream", cwd=repo).stdout.strip()
     fork_url = args.fork or git("remote", "get-url", "origin", cwd=repo).stdout.strip()
-    return Context(repo, Paths(Path(args.state_dir).expanduser()), args.channel, upstream, fork_url)
+    return Context(repo, Paths(Path(args.state_dir).expanduser()), args.channel, upstream, fork_url, getattr(args, "stack", False))
 
 
 def remote_head(url: str, ref: str) -> str:
@@ -395,10 +436,23 @@ def conflict_report(ctx: Context, tag: str, tag_sha: str, fork_head: str, result
         "- no release, push or state change was made; existing releases are unaffected",
         "",
     ]
+    if result and result.rebase_detail and ctx.stack:
+        lines += [f"- stack: {result.rebase_detail}", ""]
     if result and result.conflicts:
         lines += ["## Conflicted files", "", *[f"- `{name}`" for name in result.conflicts], ""]
     if gate_log:
         lines += ["## Gate output (tail)", "", "```", gate_log.strip(), "```", ""]
+    if ctx.stack:
+        lines += [
+            "## Resolve (patch stack)",
+            "",
+            "The stack stopped at the commit above; nothing was published and the local stack did not move.",
+            f"1. Port the conflicting feature commit onto `{tag}` as a regular commit (for a tracked upstream PR, re-cut it from the PR head).",
+            "2. `fork_sync.py run --stack --port OLD=NEW ...` replaces the old commit with the port and keeps the exact upstream base.",
+            "3. Or pass `--reference <tree-ish>`: a tree a person resolved (for example a hand-merged branch); the stack must then land on exactly that tree.",
+            "",
+        ]
+        return "\n".join(lines)
     lines += [
         "## Resolve",
         "",
@@ -411,6 +465,8 @@ def conflict_report(ctx: Context, tag: str, tag_sha: str, fork_head: str, result
 
 
 def cmd_run(ctx: Context, args) -> int:
+    if args.stack and args.build and not args.push:
+        raise SyncError(EX_USAGE, "--stack --build needs --push: the build starts from the published candidate")
     with Lock(ctx.paths.lock()):
         tags = channel_tags(ctx.channel, ctx.upstream)
         state = load_state(ctx.paths, ctx.channel)
@@ -447,11 +503,14 @@ def cmd_run(ctx: Context, args) -> int:
                 save_state(ctx.paths, ctx.channel, state)
                 return build_and_record(ctx, state, tag) if args.build else EX_OK
 
-            result = integrate(work, fork_head, tag, tag_sha)
-            log(f"{tag}: {result.kind}; rebase rehearsal: {result.rebase} ({result.rebase_detail})")
+            result = integrate_stack(ctx, work, fork_head, tag, tag_sha, args) if args.stack else integrate(work, fork_head, tag, tag_sha)
+            log(f"{tag}: {result.kind}; {'stack' if args.stack else 'rebase rehearsal'}: {result.rebase} ({result.rebase_detail})")
             if result.kind == "conflict":
-                body = conflict_report(ctx, tag, tag_sha, fork_head, result, "", "merge conflict")
+                body = conflict_report(ctx, tag, tag_sha, fork_head, result, "", "stack replay conflict" if args.stack else "merge conflict")
                 return block(ctx, state, tag, "conflict", fingerprint, body, args.dry_run)
+            if result.kind == "stack_error":
+                body = conflict_report(ctx, tag, tag_sha, fork_head, result, "", "stack verification refused")
+                return block(ctx, state, tag, "stack", fingerprint, body, args.dry_run)
             assert result.commit
             if not args.no_gate:
                 ok, tail = run_gate(work, result.commit, tag_sha)
@@ -468,7 +527,11 @@ def cmd_run(ctx: Context, args) -> int:
                 push_new_ref(work, result.commit, candidate_ref)
                 if result.rebase == "equivalent" and result.rebase_commit:
                     push_new_ref(work, result.rebase_commit, rebased_ref)
+            if result.stack_head:
+                # local, never-pushed refs: the advanced stack and the main it absorbed
+                fork_stack.store_refs(ctx.repo, work, result.stack_head, fork_head)
             superseded(state, tags, tag, "published" if args.push else "verified", tag_sha, fork_head, result)
+            state["handled"][tag]["candidate_ref"] = candidate_ref if args.push else None
             state["blocked"] = None
             save_state(ctx.paths, ctx.channel, state)
         finally:
@@ -516,6 +579,8 @@ def push_new_ref(work: Path, commit: str, ref: str) -> None:
 def start_build(ctx: Context, tag: str) -> int:
     script = Path(os.environ.get("T3_FORK_SYNC_BUILD_SCRIPT") or ctx.repo / "scripts/personal-release/nightly.sh")
     env = {**os.environ, "T3_PERSONAL_UPSTREAM_TAG": tag}
+    if ctx.stack:  # the candidate holds the verified result; the build must not merge the tag into main itself
+        env["T3_PERSONAL_FORK_REF"] = f"refs/heads/sync/{ctx.channel}/{tag}"
     log(f"handing {tag} to nightly.sh (it keeps its own build lock and skips a release it already built)")
     return subprocess.run(["bash", str(script)], env=env).returncode
 
@@ -556,6 +621,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--build", action="store_true", help="after success, hand the tag to nightly.sh")
     parser.add_argument("--retry", action="store_true", help="recheck a blocked tag even if nothing changed")
     parser.add_argument("--no-gate", action="store_true")
+    parser.add_argument("--stack", action="store_true", help="integrate through the local patch stack (fork_stack.py) instead of a plain merge")
+    parser.add_argument("--port", action="append", help="--stack: OLD=NEW, replace a conflicting stack commit with its port")
+    parser.add_argument("--reference", help="--stack: a tree-ish a person resolved; the stack must land on exactly that tree")
     parser.add_argument("--tag", help="promote: the upstream tag whose candidate to fast-forward main to")
     return parser.parse_args(argv)
 
