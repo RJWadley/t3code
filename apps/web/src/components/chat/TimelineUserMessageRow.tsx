@@ -51,7 +51,6 @@ import {
   type LucideIcon,
   MessagesSquareIcon,
   MonitorUpIcon,
-  Redo2Icon,
   PencilIcon,
   LinkIcon,
 } from "lucide-react";
@@ -1478,19 +1477,10 @@ function UserMessageDeliveryMarker({ row }: { row: Extract<TimelineRow, { kind: 
           ? gt`Waiting for the agent to read this. It reads steers between steps, after a running command finishes.`
           : cancelled
             ? gt`Stopped before the agent confirmed reading this. It may not have been delivered.`
-            : failed
-              ? gt`Not sent`
-              : intent === "promoted_queued_to_steer"
-                ? gt`Originally queued, then promoted to steer the active turn`
-                : gt`Steered the active turn`
+            : gt`Not sent`
       }
     >
-      <Redo2Icon aria-hidden="true" className="size-3" />
-      {unread
-        ? gt`Steer · waiting to be read`
-        : gt({ context: "noun, a message that steers the running turn" })`Steer`}
-      {problem ? <span aria-hidden="true">·</span> : null}
-      {problem}
+      {unread ? gt`Waiting to be read` : problem}
     </SharedTooltipTrigger>
   );
 }

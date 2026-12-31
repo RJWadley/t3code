@@ -9,17 +9,12 @@ export function resolveUserMessageIntentBadge(
   m: MessageResolver,
 ): { readonly label: string | null; readonly problemLabel?: string } | null {
   if (delivery === null) return null;
-  const label = delivery.isSteer
-    ? m(msg({ context: "badge, message sent into the running turn" })`Steer`)
-    : null;
   switch (delivery.state) {
     case "failed":
-      return { label, problemLabel: m(msg("Not sent")) };
+      return { label: null, problemLabel: m(msg("Not sent")) };
     case "cancelled":
-      return { label, problemLabel: m(msg({ context: "steer status" })`Cancelled`) };
+      return { label: null, problemLabel: m(msg({ context: "steer status" })`Cancelled`) };
     case "unread":
-      return { label: m(msg("Steer · waiting to be read")) };
-    case "delivered":
-      return { label };
+      return { label: m(msg("Waiting to be read")) };
   }
 }

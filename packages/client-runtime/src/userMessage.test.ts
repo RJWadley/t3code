@@ -3,7 +3,11 @@ import { describe, expect, it } from "vite-plus/test";
 import { GuestMessageId } from "@t3tools/contracts/baseSchemas";
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
 
-import { resolveUserMessageFileCards, resolveUserMessagePresentation } from "./userMessage.ts";
+import {
+  resolveUserMessageDelivery,
+  resolveUserMessageFileCards,
+  resolveUserMessagePresentation,
+} from "./userMessage.ts";
 
 describe("resolveUserMessageFileCards", () => {
   const file = {
@@ -90,5 +94,41 @@ describe("resolveUserMessagePresentation", () => {
         },
       }),
     ).toEqual({ text: "Why?", attribution: "guest", scheduledTaskId: undefined, guestName: "Sam" });
+  });
+});
+
+describe("resolveUserMessageDelivery", () => {
+  const steer = (
+    status: Parameters<typeof resolveUserMessageDelivery>[0]["status"],
+    intent: "steer" | "promoted_queued_to_steer" = "steer",
+    continuesSteer = false,
+  ) => resolveUserMessageDelivery({ intent, status, continuesSteer });
+
+  it("says nothing about a steer the agent has read, whichever way it was sent", () => {
+    for (const intent of ["steer", "promoted_queued_to_steer"] as const) {
+      expect(steer("completed", intent)).toBeNull();
+      expect(steer(undefined, intent)).toBeNull();
+      expect(steer("completed", intent, true)).toBeNull();
+    }
+    expect(
+      resolveUserMessageDelivery({
+        intent: "turn_start",
+        status: "completed",
+        continuesSteer: false,
+      }),
+    ).toBeNull();
+  });
+
+  it("still reports a steer waiting to be read, and one that failed or was cancelled", () => {
+    expect(steer("pending")).toEqual({ isSteer: true, state: "unread" });
+    expect(steer("cancelled")).toEqual({ isSteer: true, state: "cancelled" });
+    expect(steer("failed")).toEqual({ isSteer: true, state: "failed" });
+    expect(steer("cancelled", "steer", true)).toEqual({ isSteer: true, state: "cancelled" });
+    expect(
+      resolveUserMessageDelivery({ intent: "turn_start", status: "failed", continuesSteer: false }),
+    ).toEqual({
+      isSteer: false,
+      state: "failed",
+    });
   });
 });

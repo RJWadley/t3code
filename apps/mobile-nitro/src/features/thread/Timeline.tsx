@@ -649,11 +649,8 @@ function DeliveryBadge(props: {
   return (
     <View layout={props.note === true ? DELIVERY_NOTE_LAYOUT : DELIVERY_BADGE_LAYOUT}>
       {badge.label !== null ? (
-        <Icon name="arrow.uturn.forward" size={12} color={theme.iconSubtle} />
-      ) : null}
-      {badge.label !== null ? (
         <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
-          {badge.problemLabel === undefined ? badge.label : `${badge.label} ·`}
+          {badge.label}
         </Text>
       ) : null}
       {badge.problemLabel !== undefined ? (

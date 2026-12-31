@@ -671,6 +671,63 @@ describe("MessagesTimeline work rows", () => {
     );
   });
 
+  it("draws no Steer label, arrow or gap on a steered message, however it was sent", async () => {
+    const runId = RunId.make("steer-label-run");
+    const steered = (
+      id: string,
+      text: string,
+      inputIntent: "steer" | "promoted_queued_to_steer",
+      status: string,
+    ) =>
+      ({
+        ...message(text, { runId, inputIntent }, id),
+        projectedItem: { item: { type: "user_message", status } },
+      }) as Entry;
+    const prompt = message("Fix the build", { runId, inputIntent: "turn_start" }, "prompt");
+    const markers = (screen: { text: () => string }) =>
+      document.querySelectorAll("[data-user-message-intent]").length +
+      (screen.text().match(/Steer/g)?.length ?? 0);
+
+    // Delivered steers, existing and promoted ones, one after the other as in the screenshot.
+    await using delivered = await renderTimeline([
+      prompt,
+      steered("steer-1", "also fans went brrr", "steer", "completed"),
+      steered("steer-2", "and the signs were white", "steer", "completed"),
+      steered("steer-3", "queued first", "promoted_queued_to_steer", "completed"),
+    ]);
+    expect(delivered.text()).toContain("also fans went brrr");
+    expect(delivered.text()).toContain("queued first");
+    expect(markers(delivered)).toBe(0);
+    expect(document.querySelector("svg.lucide-redo-2, svg.lucide-redo2")).toBeNull();
+    for (const bubble of document.querySelectorAll<HTMLElement>("[data-user-message-bubble]")) {
+      // Nothing sits above a bubble: no marker row to leave its height and gap behind.
+      expect(bubble.parentElement?.firstElementChild).toBe(bubble);
+    }
+
+    // Still unread: the one status that is worth saying, without the word Steer.
+    await using unread = await renderTimeline([
+      prompt,
+      steered("steer-4", "check the docs", "steer", "pending"),
+    ]);
+    expect(unread.text()).toContain("Waiting to be read");
+    expect(markers(unread)).toBe(1);
+    expect(document.querySelector("[data-user-message-intent] svg")).toBeNull();
+
+    // Cancelled and failed keep their red word, alone.
+    for (const [status, word] of [
+      ["cancelled", "Cancelled"],
+      ["failed", "Not sent"],
+    ] as const) {
+      await using problem = await renderTimeline([
+        prompt,
+        steered(`steer-${status}`, `steer ${status}`, "steer", status),
+      ]);
+      expect(problem.text()).toContain(word);
+      expect(problem.text()).not.toContain("Steer");
+      expect(document.querySelector("[data-user-message-intent] svg")).toBeNull();
+    }
+  });
+
   it("folds a reply a context reminder cut off mid-sentence and keeps the complete restart", async () => {
     const runId = RunId.make("reminded-run");
     const answer = (id: string, text: string, status: "interrupted" | "completed") =>

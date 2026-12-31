@@ -2774,7 +2774,6 @@ function renderFeedEntry(
       );
     }
     const intentBadge = resolveUserMessageIntentBadge(
-      message.inputIntent,
       resolveUserMessageDelivery({
         intent: message.inputIntent,
         status: message.projectedItem?.item.status,
@@ -2788,18 +2787,12 @@ function renderFeedEntry(
         accessibilityLabel={intentBadge.accessibilityLabel}
         className="flex-row items-center gap-1"
       >
-        {intentBadge.label ? (
-          <SymbolView name="arrow.uturn.forward" size={12} tintColor={iconSubtleColor} />
-        ) : null}
         <Text className="font-t3-medium text-xs text-foreground-secondary">
           {intentBadge.label}
           {intentBadge.problemLabel ? (
-            <>
-              {intentBadge.label ? " · " : null}
-              <Text className="font-t3-medium text-xs text-danger-foreground">
-                {intentBadge.problemLabel}
-              </Text>
-            </>
+            <Text className="font-t3-medium text-xs text-danger-foreground">
+              {intentBadge.problemLabel}
+            </Text>
           ) : null}
         </Text>
       </View>
