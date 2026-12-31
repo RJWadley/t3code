@@ -67,6 +67,14 @@ class CadenceCase(unittest.TestCase):
         self.assertEqual(code, expect, err.getvalue())
         return err.getvalue()
 
+    def problems(self):
+        """Reports about a conflict, a failed gate or a failed build."""
+        return [report for report in self.reports if not report.name.endswith("-built.md")]
+
+    def releases(self):
+        """Reports that a release was built."""
+        return [report for report in self.reports if report.name.endswith("-built.md")]
+
     def builds(self):
         return [line.split()[0] for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
@@ -92,10 +100,20 @@ class OrderedCatchUpTests(CadenceCase):
         self.assertTrue({f"{N2}.txt", f"{N3}.txt", f"{N4}.txt", "personal.txt"} <= set(files))
         self.assertEqual([self.state()["handled"][t]["version"] for t in (N2, N3, N4)], ["0.2.101", "0.2.102", "0.2.103"])
         self.assertEqual((self.w.fork_main(), self.w.fork_refs()), (main_before, refs_before), "nothing pushed, main untouched")
+        # Every success reaches the Improvement Lead, once, naming the nightly, the release and the exact source.
+        sent = [(report.name, report.read_text()) for report in self.releases()]
+        self.assertEqual([name for name, _ in sent], [f"nightly-{tag}-built.md" for tag in (N2, N3, N4)])
+        for (name, text), tag, sha, version in zip(sent, (N2, N3, N4), shas, ("0.2.101", "0.2.102", "0.2.103")):
+            self.assertIn(f"Release built: {tag}", text)
+            self.assertIn(f"`{version}`", text)
+            self.assertIn(f"`{sha}`", text)
+        self.tick()
+        self.assertEqual(len(self.releases()), 3, "a built release is not announced again on a later tick")
 
     def test_a_tick_with_nothing_new_builds_nothing_and_baseline_is_remembered(self):
         self.tick()
         self.assertEqual(self.builds(), [])
+        self.assertEqual(self.reports, [], "a quiet tick says nothing")
         self.assertEqual(self.state()["cadence"]["baseline"], N1)
         self.nightly(N2)
         self.tick()
@@ -165,20 +183,22 @@ class RecoveryTests(CadenceCase):
         (self.root / "fail" / N3).write_text("")
         self.tick("--max-per-run", "5", expect=1)
         self.assertEqual(self.builds(), [N2, N3], "N4 must not be built while N3 has no release")
-        self.assertEqual(len(self.reports), 1)
-        self.assertIn("build failed", self.reports[0].read_text().lower())
+        self.assertEqual(len(self.problems()), 1)
+        self.assertIn("build failed", self.problems()[0].read_text().lower())
+        self.assertEqual([r.name for r in self.releases()], [f"nightly-{N2}-built.md"], "only the release that was built is announced")
         entry = self.state()["handled"][N3]
         self.assertEqual((entry["attempts"], entry.get("built")), (1, None))
         self.tick()  # the delay has not passed: waiting is not a failure and starts nothing
         self.assertEqual(self.builds(), [N2, N3])
-        self.assertEqual(len(self.reports), 1, "no repeated page while it waits")
+        self.assertEqual(len(self.problems()), 1, "no repeated page while it waits")
         state = self.state()
         state["handled"][N3]["retry_after"] = time.time() - 1
         sync.save_state(sync.Paths(self.w.state), "nightly", state)
         self.tick("--max-per-run", "5")
         self.assertEqual(self.builds(), [N2, N3, N3, N4])
         self.assertEqual([self.state()["handled"][t]["version"] for t in (N2, N3, N4)], ["0.2.101", "0.2.102", "0.2.103"])
-        self.assertEqual(len(self.reports), 1)
+        self.assertEqual(len(self.problems()), 1)
+        self.assertEqual([r.name for r in self.releases()], [f"nightly-{t}-built.md" for t in (N2, N3, N4)], "the retry that succeeded is announced")
 
     def test_a_build_that_pinned_the_wrong_source_is_not_recorded_as_built(self):
         self.nightly(N2)
@@ -204,8 +224,8 @@ class RecoveryTests(CadenceCase):
         self.assertEqual(self.builds(), [N2])
         self.tick("--max-per-run", "5", expect=sync.EX_BLOCKED)
         self.assertEqual(self.builds(), [N2])
-        self.assertEqual(len(self.reports), 1, "the same conflict is reported once")
-        self.assertIn("`app.txt`", self.reports[0].read_text())
+        self.assertEqual(len(self.problems()), 1, "the same conflict is reported once")
+        self.assertIn("`app.txt`", self.problems()[0].read_text())
         # a person merges the tag into main and resolves the conflict by hand; the line moves on
         git(self.w.repo, "fetch", "-q", "upstream", "tag", N3)
         git(self.w.repo, "checkout", "-q", "main")

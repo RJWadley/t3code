@@ -738,6 +738,12 @@ def build_and_record(ctx: Context, state: dict, tag: str, backoff: bool = False)
         if version:
             entry["version"] = version
         save_state(ctx.paths, ctx.channel, state)
+        # After the state is saved, so a kill here cannot send it twice: a release is recorded as built once.
+        body = (f"# Release built: {tag}\n\n- channel: `{ctx.channel}`\n- version: `{entry.get('version', 'unknown')}`\n"
+                f"- upstream: `{entry['sha']}`\n- tree: `{entry.get('tree', 'unknown')}`\n"
+                f"- candidate: `{entry.get('candidate', 'none')}` (local, never pushed)\n- time: {now()}\n\n"
+                "The build pinned exactly this source and the private feed has it. Release notes are in the feed's signed payload.\n")
+        notify(write_report(ctx.paths, ctx.channel, tag, "built", body))
         return 0
     entry["attempts"] = entry.get("attempts", 0) + 1
     entry["last_error"] = problem or f"build exited {code}"
