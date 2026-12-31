@@ -1,0 +1,22 @@
+{
+  "description": "first real nightly 7058 on fork main 12a94589c2a: ChatView (upstream moved) and ThreadListRow (new import conflict)",
+  "fork_main": "12a94589c2af8cb69bd6c638f0bd2ba5e0ffaba1",
+  "upstream_target": "9bdbccaac5675f2a318cf3b4e77591fcc32b36b1",
+  "merge_base": "f32ac987e9b550beeab647b0427ac2a6af244adf",
+  "conflicts": [
+    {
+      "path": "apps/web/src/components/ChatView.tsx",
+      "ours": "229947d911c009a928c686502e2184e02b0844c2",
+      "base": "b7ec40ac402313518d636e10aba8f1d8742ee2ac",
+      "theirs": "5f652ce9654c58bcb87d04ef5d7ddb87a38d019b",
+      "resolved": "029fe38d40944afed9b88941fb6cb73407164f62"
+    },
+    {
+      "path": "apps/mobile-nitro/src/features/home/ThreadListRow.tsx",
+      "ours": "fdb1e3bf265caee16afacbc82b563e337374ef5b",
+      "base": "7547fdf981e351414a933c8b0674c66cf4e5a035",
+      "theirs": "358eda77532b07f5f3a614543e5b7c1f7c27a7a4",
+      "resolved": "3fa9a5117fc1dc904404a2ea6f02b52988f7e077"
+    }
+  ]
+}
