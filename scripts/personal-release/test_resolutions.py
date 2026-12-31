@@ -102,6 +102,56 @@ class RecordedResolutionTests(cad.CadenceCase):
         self.tick()
         self.assertEqual(self.builds(), [N2, N3])
 
+    # --- A blocked tag retries by itself when a resolution lands, and a recheck of the same problem does not alert again ---
+
+    def test_a_resolution_landing_in_the_checkout_unblocks_the_same_tag_without_main_moving(self):
+        sha = self.conflicting_nightly()
+        main_before = git(self.w.repo, "rev-parse", "origin/main")
+        self.tick("--max-per-run", "5", expect=sync.EX_BLOCKED)
+        self.assertEqual(self.builds(), [N2])
+        self.tick("--max-per-run", "5", expect=sync.EX_BLOCKED)  # nothing changed: not rechecked, not reported again
+        self.assertEqual(len(self.problems()), 1)
+        self.record("set", "app.txt", "one\nmine and theirs\nthree\n", *self.inputs("app.txt", sha))  # the file lands in the checkout
+        self.assertEqual(git(self.w.repo, "rev-parse", "origin/main"), main_before, "main did not move")
+        self.tick("--max-per-run", "5")
+        self.assertEqual(self.builds(), [N2, N3], "the next tick retried by itself and built it once")
+        self.tick("--max-per-run", "5")
+        self.assertEqual(self.builds(), [N2, N3])
+        self.assertEqual(len(self.problems()), 1, "no second conflict alert on the way")
+        self.assertEqual([r.name for r in self.releases()], [f"nightly-{N2}-built.md", f"nightly-{N3}-built.md"])
+
+    def test_the_same_conflict_found_again_after_main_moves_is_one_incident_not_two_alerts(self):
+        self.conflicting_nightly()
+        self.tick("--max-per-run", "5", expect=sync.EX_BLOCKED)
+        self.w.fork_commit("personal2.txt", "unrelated\n")  # main moves, so the tag is rechecked
+        log = self.tick("--max-per-run", "5", expect=sync.EX_BLOCKED)
+        self.assertIn("rechecked and blocked by the same conflict as before; not reported again", log)
+        self.assertEqual(len(self.problems()), 1)
+        self.assertIsNotNone(self.state()["blocked"]["key"])
+
+    def test_a_blocked_record_from_before_the_resolutions_fingerprint_is_rechecked_once_without_alerting_again(self):
+        self.conflicting_nightly()
+        self.tick("--max-per-run", "5", expect=sync.EX_BLOCKED)
+        state = self.state()
+        legacy = dict(state["blocked"], fingerprint=state["blocked"]["fingerprint"].rsplit(":", 1)[0])
+        legacy.pop("key")
+        state["blocked"] = legacy  # exactly what the first release of the cadence wrote
+        sync.save_state(sync.Paths(self.w.state), "nightly", state)
+        log = self.tick("--max-per-run", "5", expect=sync.EX_BLOCKED)
+        self.assertIn("not reported again", log)
+        self.assertEqual(len(self.problems()), 1, "the conflict that was already reported is not reported again")
+        self.assertEqual(self.state()["blocked"]["fingerprint"].count(":"), 2)
+
+    def test_the_fingerprint_changes_with_what_is_recorded_and_only_then(self):
+        root = self.root / "fp"
+        (root / "set").mkdir(parents=True)
+        (root / "set" / "manifest.json").write_text('{"conflicts": []}')
+        first = resolutions.fingerprint(root)
+        self.assertEqual(resolutions.fingerprint(root), first)
+        (root / "set" / "extra").write_text("x")
+        self.assertNotEqual(resolutions.fingerprint(root), first)
+        self.assertEqual(resolutions.fingerprint(self.root / "absent"), resolutions.fingerprint(self.root / "absent2"))
+
 
 if __name__ == "__main__":
     unittest.main()

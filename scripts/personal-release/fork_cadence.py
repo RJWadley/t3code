@@ -121,9 +121,10 @@ def process(ctx, args, state: dict, tags, tag: str, tag_sha: str, fork_head: str
         log(f"{tag}: building the candidate kept earlier ({entry['candidate'][:12]})")
         return build_and_record(ctx, state, tag, backoff=True)
 
-    fingerprint = f"{fork_head}:{tag_sha}"
+    # What a blocked tag waits for: main moving, or a recorded resolution landing in this checkout, whichever order they arrive in.
+    fingerprint = f"{fork_head}:{tag_sha}:{resolutions.fingerprint()}"
     if state["blocked"] and state["blocked"].get("tag") == tag and state["blocked"].get("fingerprint") == fingerprint and not args.retry:
-        log(f"{tag}: still blocked by {state['blocked']['kind']}; already reported (use --retry, or change main)")
+        log(f"{tag}: still blocked by {state['blocked']['kind']}; already reported (use --retry, change main, or record a resolution)")
         return EX_BLOCKED
     scratch = Path(tempfile.mkdtemp(prefix="fork-cadence."))
     try:

@@ -12,6 +12,7 @@ existing verification then enforces. Unrelated changes on either side do not mat
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -28,6 +29,18 @@ RESOLVED_SUFFIX = ".resolved"
 
 def directory() -> Path:
     return Path(os.environ.get("T3_FORK_SYNC_RESOLUTIONS") or Path(__file__).with_name("resolutions"))
+
+
+def fingerprint(root: Path | None = None) -> str:
+    """A short digest of everything recorded. A blocked tag waits on it, so a resolution that lands changes what it waits for."""
+    base = root or directory()
+    digest = hashlib.sha256()
+    try:
+        for path in sorted(p for p in base.rglob("*") if p.is_file()):
+            digest.update(str(path.relative_to(base)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    except OSError:
+        return "unreadable"
+    return digest.hexdigest()[:12]
 
 
 def entries(root: Path) -> dict[str, list[tuple[dict, Path]]]:

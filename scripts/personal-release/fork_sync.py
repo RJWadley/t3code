@@ -558,11 +558,30 @@ def block(ctx: Context, state: dict, tag: str, kind: str, fingerprint: str, body
     if dry_run:
         print(body)
         return EX_BLOCKED
+    previous = state["blocked"] or {}
+    seen = previous.get("key") or incident_key(read_text_or_empty(previous.get("report")))
+    same = bool(seen) and previous.get("tag") == tag and previous.get("kind") == kind and seen == incident_key(body)
     report = write_report(ctx.paths, ctx.channel, tag, kind, body)
-    state["blocked"] = {"tag": tag, "kind": kind, "fingerprint": fingerprint, "at": now(), "report": str(report)}
+    state["blocked"] = {"tag": tag, "kind": kind, "fingerprint": fingerprint, "at": now(), "report": str(report), "key": incident_key(body)}
     save_state(ctx.paths, ctx.channel, state)
-    notify(report)
+    if same:
+        log(f"{tag}: rechecked and blocked by the same {kind} as before; not reported again")
+    else:
+        notify(report)
     return EX_BLOCKED
+
+
+def incident_key(body: str) -> str:
+    """A report without the lines that change on every look (the time, the fork main it ran on): the same problem found again is the
+    same incident, so a recheck alerts only when what is wrong has changed."""
+    return "\n".join(line for line in body.splitlines() if not line.startswith(("- time:", "- fork main:")))
+
+
+def read_text_or_empty(path: str | None) -> str:
+    try:
+        return Path(path).read_text() if path else ""
+    except OSError:
+        return ""
 
 
 def conflict_report(ctx: Context, tag: str, tag_sha: str, fork_head: str, result: Integration | None, gate_log: str, kind: str) -> str:
