@@ -1,0 +1,58 @@
+{
+  "description": "nightly 7111 (fbe592ace0a7) on the stack of the 7098 candidate plus two ported PR commits, main 99b063d5505: upstream's moves of side chats and subagents with their parent (liveNestedThreadIds, cascading workspace.move) and remote delegation claims meet the fork's lead family locks, the compact tool and the unreadable-thread test store. Both sides kept. docs/user/providers-antigravity.md takes upstream's page: the stack had carried it empty since the Antigravity compaction commit. agentContextBudget.json holds the sizes measured on the merged tree.",
+  "fork_main": "99b063d5505",
+  "upstream_target": "fbe592ace0a79c8c0a238bf5b15843191929d417",
+  "merge_base": "48bdf8192613d0d2a3cd38bbfb4932bb9c24c8bc",
+  "conflicts": [
+    {
+      "path": "apps/server/src/cli/thread.ts",
+      "ours": "30c6822349712f23d235400a5bbba749a5e58402",
+      "base": "eb6d17b09e25109a50c5acfd9ef6dd3efce70312",
+      "theirs": "eb4cbb61198e3214988c12d1ff0803bd1ad6994e",
+      "resolved": "99c7526a5178b5fee91def6a4b219be9f0df80fa"
+    },
+    {
+      "path": "apps/server/src/mcp/toolkits/thread/handlers.ts",
+      "ours": "4ad9d62f77f88dd1c2c0ba6aa41cd1ff88d0f3ea",
+      "base": "ef30751a8d3fbf0bd54f5caae32245d78bbc91f0",
+      "theirs": "968623978a2cf1c0d42caea35de3edf764bf6222",
+      "resolved": "1ba2b2aa0625facf110ea4f7e45c1d2c85382037"
+    },
+    {
+      "path": "apps/server/src/mcp/toolkits/thread/tools.ts",
+      "ours": "b82bfe8736b54565c3aa11aa7ddeef1045dc0df3",
+      "base": "5cfc2163ee9b021be6640057f79094c279eeb560",
+      "theirs": "3041ade4bc216a5c788a59a2f3ff9f09a7e47a7c",
+      "resolved": "6265e2c3ce6eef9e665d1336fdcf6238a79d1591"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "ours": "3a0256c8b991f06268cb21309f8013cd54e853c1",
+      "base": "3b8dd8c57975ece15c2114390007b49c32065c31",
+      "theirs": "c9c79fb7cc402b675dc3be7c015a21ce602a050f",
+      "resolved": "ef057c5a1db0f5b62b13cf48e2534c20618fa304"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+      "ours": "901a44b8ec5984b91487a274979af31c1a07b2ed",
+      "base": "cf289b7b13a79a35ed30e15477fb26b8ac40b86b",
+      "theirs": "43c6aa240d2c0c493d03668a4987be55eb9d19eb",
+      "resolved": "4c793ccf1d8e83d4998f221be62e1cfe5e85dd9c"
+    },
+    {
+      "path": "apps/server/src/provider/agentContextBudget.json",
+      "ours": "fd6b3f8f98d293d26721e7c44de464d47e0229af",
+      "base": "05aa92525a37a133de5b3fa80bc7779b1b16741f",
+      "theirs": "92f5e256847e3aef97fac5564ae761be01406201",
+      "resolved": "38ac078fe38ae2dfe86f9cc3d778462d075eb743"
+    },
+    {
+      "path": "docs/user/providers-antigravity.md",
+      "ours": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "base": "528ece6833ae0bd89e692d8039061aa4ef356382",
+      "theirs": "123df0e357d53b31673995e74817b958e6eee067",
+      "resolved": "123df0e357d53b31673995e74817b958e6eee067"
+    }
+  ],
+  "adaptations": []
+}
