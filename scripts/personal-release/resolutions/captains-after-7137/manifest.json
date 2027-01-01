@@ -230,7 +230,10 @@
       "theirs": "",
       "merged": "54304ffb399c6c78b24d76005ae0461b12cd631d",
       "resolved": "54304ffb399c6c78b24d76005ae0461b12cd631d",
-      "retire_with": "pingdotgg/t3code#67294"
+      "retire_with": "pingdotgg/t3code#67294",
+      "requires": {
+        "apps/server/testkit/story/ThreadCommands.ts": "680cb41f406fcb4f24452eb145193fe5bf0b71ab"
+      }
     }
   ]
 }
