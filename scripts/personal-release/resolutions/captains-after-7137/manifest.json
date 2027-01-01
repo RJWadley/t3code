@@ -1,0 +1,236 @@
+{
+  "description": "the first nightly after 7137 that leaves these 31 files as 7137 has them: main now carries the PR's rename back to Captains (and the fork's Lead compat), which the stack, already on 7137, must absorb. Keyed on the stack's and the tag's blobs, so a nightly that changes any of these files needs its own record. Renamed-and-rewritten files: Lead.story.ts is gone (entry with resolved null) and Captain.story.ts (an adaptation) carries the stack's changes to it. Recorded against a synthetic tag equal to 7137 (no upstream change).",
+  "fork_main": "b6ddbd82598",
+  "upstream_target": "04fbafa56456566d736cd548d825649417a6f4d2",
+  "merge_base": "7a93e6fa8d66ee4c6ff4ba14a35730295b1de382",
+  "conflicts": [
+    {
+      "path": "apps/mobile-nitro/src/features/thread/ComposerCommandMenu.tsx",
+      "ours": "65b6be5c26c5f737fe197f248bdc6c516c65c2ca",
+      "base": "adcec7ed1fa688a4df1a347fb4f0664af6aa85c7",
+      "theirs": "adcec7ed1fa688a4df1a347fb4f0664af6aa85c7",
+      "resolved": "75dfb95fdc2b459f7a9f0c310a75940ea5965753"
+    },
+    {
+      "path": "apps/mobile-nitro/src/features/thread/QueueSheet.tsx",
+      "ours": "3b40724320f305029be631e9af9ea64bbfd5a8d1",
+      "base": "776bf8794b90a56458d82f0aa965b4d565f01c39",
+      "theirs": "776bf8794b90a56458d82f0aa965b4d565f01c39",
+      "resolved": "38c19ac3ff2a30cfe50ebbbcef34804bd7663494"
+    },
+    {
+      "path": "apps/mobile-nitro/src/features/thread/ThreadAgentsScreen.tsx",
+      "ours": "0d094e162d45deb150864682dc00c3307aabdf21",
+      "base": "391a34d5b7d983eeccbbb40bfacea1f5920a55f8",
+      "theirs": "391a34d5b7d983eeccbbb40bfacea1f5920a55f8",
+      "resolved": "0b1dcaa6645093c9658f5772a5c6c9bcc4a608fe"
+    },
+    {
+      "path": "apps/mobile-nitro/src/features/thread/ThreadScreen.tsx",
+      "ours": "9ce92aa651cc733ca39a28f2d034cb17ca43fa95",
+      "base": "5fb601539b3651e2872ff681d78c3dbd09bf259f",
+      "theirs": "5fb601539b3651e2872ff681d78c3dbd09bf259f",
+      "resolved": "18b2b9b61ee76c7015e180d65f6a4836d5af166b"
+    },
+    {
+      "path": "apps/mobile/src/features/threads/ThreadAgentsSheet.tsx",
+      "ours": "8955e3928f8c42bd017caefe968608af9283218d",
+      "base": "899b709f5e9f38a49f5255c641cff501849cb1c0",
+      "theirs": "899b709f5e9f38a49f5255c641cff501849cb1c0",
+      "resolved": "7790f92a1d9a5a9cc486cf265638a20f06742d09"
+    },
+    {
+      "path": "apps/mobile/src/features/threads/ThreadComposer.tsx",
+      "ours": "888e89ad6dd3f31d6630bcca0eea79e338301227",
+      "base": "536860882050bc8813e0fce48f3e7bd5f8254542",
+      "theirs": "536860882050bc8813e0fce48f3e7bd5f8254542",
+      "resolved": "8165dfcad1aef483f034284be5ea46a693fc88a8"
+    },
+    {
+      "path": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
+      "ours": "cfaed9ae6cd1c0127917ed98edd27428ae3f82f3",
+      "base": "c13455301ac386b87329fd1d8776d92059aba3fe",
+      "theirs": "c13455301ac386b87329fd1d8776d92059aba3fe",
+      "resolved": "b7e2c6b1c031b72e1fc8ceee595b6ea5b0aa9429"
+    },
+    {
+      "path": "apps/mobile/src/features/threads/ThreadQueueControl.tsx",
+      "ours": "3c828766d6211baea568525d0d443a8e28ec2b8a",
+      "base": "b853d6545fa9ea26541db0a3be3823077df3c52d",
+      "theirs": "b853d6545fa9ea26541db0a3be3823077df3c52d",
+      "resolved": "858438bcc15015231eb90d83cfa5089a2b317c97"
+    },
+    {
+      "path": "apps/mobile/src/features/threads/ThreadRouteScreen.tsx",
+      "ours": "3bb69b35a27b5a19aaec5ef68c8c6f0dc841acb2",
+      "base": "9615965b483639fbf5ed2ab8f2a7709cf3bb5500",
+      "theirs": "9615965b483639fbf5ed2ab8f2a7709cf3bb5500",
+      "resolved": "93e572fcd8693ab77335a376ab901d39543b8e66"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/de.json",
+      "ours": "3a5e057b17dcc91c4457a6e2ee2c051e415b6108",
+      "base": "15a1864025f768e0c004b70725cee953da781473",
+      "theirs": "15a1864025f768e0c004b70725cee953da781473",
+      "resolved": "849fea8a057da41a069d072216625bca04bfebc5"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/en.json",
+      "ours": "295b62328df6de96efc77ec86239a853711973f0",
+      "base": "3f6c2ddd2e0554ad0baa31e08420f81dcb8a6477",
+      "theirs": "3f6c2ddd2e0554ad0baa31e08420f81dcb8a6477",
+      "resolved": "a349bb06e8ba68c07cb260574d1b0ae1399a137e"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/es.json",
+      "ours": "edf22cd5ea01383fa594ff6c330dbfdae2f8dc1e",
+      "base": "684ef418e160a75c9d4fe1633a671e7dc3cf91b9",
+      "theirs": "684ef418e160a75c9d4fe1633a671e7dc3cf91b9",
+      "resolved": "ecefa4d5a37f2d0ad6142b89dbb201b8d3abbe2b"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/fr.json",
+      "ours": "b622d6b538c48b55793098ca9302898b82f853a5",
+      "base": "a8b059a2b72324c19afd25b9177df7ccc5cb017f",
+      "theirs": "a8b059a2b72324c19afd25b9177df7ccc5cb017f",
+      "resolved": "ecf3c051011fafe4147a7569076e6e8e118af1fc"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/ja.json",
+      "ours": "1ada37ef45a922c8e838207d96dbdaa98c97253f",
+      "base": "b51c81a42da1e926be18d605f1b059194d8b184b",
+      "theirs": "b51c81a42da1e926be18d605f1b059194d8b184b",
+      "resolved": "9810cb1bed4698fa19a438f29e3409d1f6e649ce"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/ko.json",
+      "ours": "7d5f567f66d16f6417d5f8ea46cf61b76d27fe07",
+      "base": "49277a180aebafcc7fc9a65ef131ee790e36de1c",
+      "theirs": "49277a180aebafcc7fc9a65ef131ee790e36de1c",
+      "resolved": "96bfb38eaf1fcf8886793a39e5a4aa80467af553"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/pl.json",
+      "ours": "f3cb3dc27464f7f57fa21cf2f10c40c5479c49ec",
+      "base": "d98ae468e24fa650d275cec11583ef41445d6cbd",
+      "theirs": "d98ae468e24fa650d275cec11583ef41445d6cbd",
+      "resolved": "514c90ab75d2c149bd0fc2f1e16a1dd3117881c4"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/pt-BR.json",
+      "ours": "a73a13ff3cf87cdb8b359ed70eff0d03b70d0e5f",
+      "base": "33521ffc5e2b34c64e40a6b89ee2523f78450810",
+      "theirs": "33521ffc5e2b34c64e40a6b89ee2523f78450810",
+      "resolved": "604ecede1ac0d7ca1998d88ce7db14625e3509bf"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/ru.json",
+      "ours": "9c48f379927665afca66db142bfd0d4512f442d2",
+      "base": "5b09fdb397de2793a8d45cac37821d34d1294106",
+      "theirs": "5b09fdb397de2793a8d45cac37821d34d1294106",
+      "resolved": "fe3918304d3483a01380834ab13bcad8fe57940a"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/sv.json",
+      "ours": "80944e75753c3f6c746ab5c2c7420d6ffdffee70",
+      "base": "75519ea9fbbf01a7ea7e19712cef124a9ff5355a",
+      "theirs": "75519ea9fbbf01a7ea7e19712cef124a9ff5355a",
+      "resolved": "838dc61567df51cd1d0aeca9b0684df13023ec77"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/zh.json",
+      "ours": "7c95b78a05ec3dc79148c0812ead3d40b4848a64",
+      "base": "9ecc7707a00aae94f0c760523db5d6dc2e3e0bff",
+      "theirs": "9ecc7707a00aae94f0c760523db5d6dc2e3e0bff",
+      "resolved": "784bf00bb7e0ec4f19d0fa963f38c4f698fc5049"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "ours": "9b5961a0dfba692ee1af3817b837fb837d96f136",
+      "base": "fee190e9c184a293f7343b33924e82b6cdb506be",
+      "theirs": "fee190e9c184a293f7343b33924e82b6cdb506be",
+      "resolved": "bd59a49fdcb4cf5d66a8995445b7c5277d379dcb"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/TurnItemPositionStore.ts",
+      "ours": "aa3c3c4dac6c35935c817c236b313923380b44c1",
+      "base": "e79663b516a57013c71aaee3c046be0bc327c7dc",
+      "theirs": "e79663b516a57013c71aaee3c046be0bc327c7dc",
+      "resolved": "a6c662cc16c712ac1296933176dfcc0f7c5e9bc2"
+    },
+    {
+      "path": "apps/server/src/project/ProjectService.deletion.test.ts",
+      "ours": "d7d5dee49de18db7da1918ca113fa519f4cead7d",
+      "base": "c794837dbf54cab1c9de8233fe1823f31ab19399",
+      "theirs": "c794837dbf54cab1c9de8233fe1823f31ab19399",
+      "resolved": "ae402a15b43838a92ffffa1309d5b2da6ad546b9"
+    },
+    {
+      "path": "apps/server/src/project/ProjectService.ts",
+      "ours": "9eef5d7ce368844db3b3574957ffeed3001044ef",
+      "base": "9eef5d7ce368844db3b3574957ffeed3001044ef",
+      "theirs": "9eef5d7ce368844db3b3574957ffeed3001044ef",
+      "resolved": "9eef5d7ce368844db3b3574957ffeed3001044ef"
+    },
+    {
+      "path": "apps/server/src/provider/agentContextBudget.json",
+      "ours": "38ac078fe38ae2dfe86f9cc3d778462d075eb743",
+      "base": "92f5e256847e3aef97fac5564ae761be01406201",
+      "theirs": "92f5e256847e3aef97fac5564ae761be01406201",
+      "resolved": "e7db43273c0911b3dc16c787d1b913393419f499"
+    },
+    {
+      "path": "apps/server/src/server.ts",
+      "ours": "6370f70463c69f3e501ffcc297beb32fd904b55e",
+      "base": "32359110e7f3d64d799a3282ac6941a98031058c",
+      "theirs": "32359110e7f3d64d799a3282ac6941a98031058c",
+      "resolved": "a1510b6f78ba0c82e163e5f9bea9f09631bd7e9f"
+    },
+    {
+      "path": "apps/server/stories/Lead.story.ts",
+      "ours": "2877aad53f2b293aaf9105cc8fd91914e4cbb5cf",
+      "base": "",
+      "theirs": "",
+      "resolved": null
+    },
+    {
+      "path": "apps/web/src/components/chat/CaptainThreadsPanel.tsx",
+      "ours": "",
+      "base": "",
+      "theirs": "",
+      "resolved": "d55556a2c8ecc0bdda4d1b9ea84a66817a3a1f65"
+    },
+    {
+      "path": "apps/web/src/components/sidebar/SidebarThreadRow.tsx",
+      "ours": "34c8891ef554bf66f76d82334b8ebe05b9580e11",
+      "base": "7e8a9abffab33bac74eb4dfdc3870274a3d2216f",
+      "theirs": "7e8a9abffab33bac74eb4dfdc3870274a3d2216f",
+      "resolved": "9fce2e452068fa0f59dabb93a9470cc7ede2b3a2"
+    },
+    {
+      "path": "packages/client-runtime/src/state/threadShell.ts",
+      "ours": "48030a2a9e7b12fb69bc09b4d1deb0098ee46bcc",
+      "base": "a7451c8be454d461dc266ead3626e6cf24f699da",
+      "theirs": "a7451c8be454d461dc266ead3626e6cf24f699da",
+      "resolved": "f728156500368b18477d1e7e2f4775388ffcd358"
+    },
+    {
+      "path": "packages/provider-cursor/src/server/adapter.ts",
+      "ours": "3660471e237ea52b67615be9ea7acb06362eba41",
+      "base": "b78696ac600b4e72379425ae32fd322a993b269e",
+      "theirs": "b78696ac600b4e72379425ae32fd322a993b269e",
+      "resolved": "26e7c1b53f74b5491b1c45f16bf45c458686ea61"
+    }
+  ],
+  "adaptations": [
+    {
+      "path": "apps/server/stories/Captain.story.ts",
+      "ours": "",
+      "base": "",
+      "theirs": "",
+      "merged": "54304ffb399c6c78b24d76005ae0461b12cd631d",
+      "resolved": "54304ffb399c6c78b24d76005ae0461b12cd631d",
+      "retire_with": "pingdotgg/t3code#67294"
+    }
+  ]
+}
