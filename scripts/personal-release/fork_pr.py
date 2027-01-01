@@ -70,6 +70,7 @@ from fork_sync import EX_BLOCKED, EX_ERROR, EX_OK, EX_USAGE, SyncError, git, now
 LEDGER_VERSION = 1
 CONFIG_NAME = "tracked-prs.json"
 DEFAULT_INTERVAL = 3600
+FORK_COMPAT_PATH = re.compile(r"/persistence/MigrationsFork|/legacy(Lead|Captain)[A-Za-z.]*$")
 TRAILER_PR, TRAILER_HEAD, TRAILER_COMMIT = "Upstream-PR", "Upstream-PR-Head", "Upstream-PR-Commit"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 MIN_INCLUDE_LINES = 8  # a PR commit needs this many meaningful added lines before its presence proves it was ported
@@ -614,6 +615,14 @@ def merged_plan(work, plan: Plan, info: PrInfo, head, onto, ported: Ported, stac
                      f"{len(loose)} stack commit(s) that are not part of the port touch files the PR adds: personal adaptations, or a port "
                      "not recorded as one. Record the port (trailers, legacy_ports) or acknowledge the adaptation in tracked-prs.json",
                      sorted({f for c in loose for f in pr_added & set(touched(work, c))})[:30], commits=[c[:11] for c in loose])
+    # A commit that carries the PR's trailers is retired with the PR. One that also holds the fork's own compatibility (a fork
+    # migration, the readers of older names) would take those with it, and a database or peer that relies on them would be refused.
+    mixed = [c for c in retire if any(FORK_COMPAT_PATH.search(f) for f in touched(work, c))]
+    if mixed:
+        raise Review("compat-in-port",
+                     f"{len(mixed)} stack commit(s) that carry the PR's trailers also hold the fork's own compatibility code (fork migrations or "
+                     "legacy readers). Retiring them with the port would delete it: split the commit so the compatibility stays, then retire the port",
+                     sorted({f for c in mixed for f in touched(work, c) if FORK_COMPAT_PATH.search(f)})[:30], commits=[c[:11] for c in mixed])
     plan.drop = retire
     plan.source = {"merge_commit": mc, "verified": how, "retire": [{"commit": c, "subject": git("log", "-1", "--format=%s", c, cwd=work).stdout.strip()} for c in retire]}
     if retire:

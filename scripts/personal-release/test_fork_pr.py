@@ -252,6 +252,17 @@ class PlanTests(unittest.TestCase):
         code, plan = w.plan()
         self.assertEqual((code, plan["review"][0]["kind"]), (sync.EX_BLOCKED, "adaptation-at-merge"))
 
+    def test_a_port_commit_that_also_holds_fork_compatibility_is_not_retired_with_the_pr(self):
+        w = self.w
+        body = "feat(captain): port plus compat\n\n" + fork_pr.trailer_block("upstream", 7, w.p2, [w.p1, w.p2])
+        commit(w.repo, {"apps/server/src/persistence/MigrationsFork/195_Mine.ts": "export default 1;\n"}, body, "Robbie")
+        w.build_stack()
+        squash = w.up_commit(w.port_files, "feat: captain (#7)")
+        w.set_info("MERGED", squash)
+        code, plan = w.plan()
+        self.assertEqual((code, plan["review"][0]["kind"]), (sync.EX_BLOCKED, "compat-in-port"))
+        self.assertIn("MigrationsFork/195_Mine.ts", plan["review"][0]["files"][0])
+
     def test_a_merge_that_changed_the_content_stops_for_review(self):
         w = self.w
         squash = w.up_commit({"feature/a.txt": "a1 edited by the maintainers\n", "feature/b.txt": "b1\n"}, "feat: captain (#7)")
