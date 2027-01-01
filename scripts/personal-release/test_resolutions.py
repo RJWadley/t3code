@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -174,6 +175,15 @@ class RecordedResolutionTests(cad.CadenceCase):
         subjects = git(self.w.repo, "log", "--format=%s", "refs/stack/personal").splitlines()
         self.assertEqual([s for s in subjects if s.startswith("chore(fork): reconcile")], ["chore(fork): reconcile the patch stack with its reference tree"])
         self.assertIn("calls.txt", git(self.w.repo, "log", "-1", "--format=%b", "refs/stack/personal"))
+
+    def test_a_recorded_resolution_can_be_that_the_path_is_gone(self):
+        sha = self.adaptable_nightly()
+        self.adaptation(sha, resolved=None)  # an entry with no resolved file: calls.txt is removed from the reference
+        log = self.tick("--max-per-run", "5")
+        self.assertIn("adapted", log)
+        gone = subprocess.run(["git", "cat-file", "-e", f"{self.candidate(N3)}:calls.txt"], cwd=self.w.repo, capture_output=True)
+        self.assertNotEqual(gone.returncode, 0, "the recorded deletion is in the candidate")
+        self.assertEqual(self.builds(), [N2, N3])
 
     def test_an_adaptation_for_other_inputs_is_not_applied_and_the_nightly_builds_as_merged(self):
         sha = self.adaptable_nightly()

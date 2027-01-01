@@ -1,7 +1,7 @@
 """Recorded merge-conflict resolutions that apply only to the exact inputs they were written for.
 
 A resolution set is a directory under `resolutions/` (or $T3_FORK_SYNC_RESOLUTIONS) holding `manifest.json` and `resolved/<path>.resolved`.
-Each manifest entry names a path, the blob ids of its three sides (`ours`, `base`, `theirs`) and the blob of the resolved file.
+Each manifest entry names a path, the blob ids of its three sides (`ours`, `base`, `theirs`) and the blob of the resolved file (`null`: the resolution is that the path no longer exists).
 
 The cadence calls `reference_for` when advancing the stack onto a nightly would conflict. A path is resolved only when ALL THREE
 sides are byte-identical to the recorded ones; if any conflicted path has no exact match the answer is None and nothing is guessed:
@@ -112,6 +112,9 @@ def reference_and_adapted(work: Path, stack: str, synced: str, main: str, onto: 
         env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
         git("read-tree", tree, cwd=work, env=env)
         for path, (entry, directory_) in [*chosen.items(), *adapted.items()]:
+            if entry.get("resolved") is None:  # the resolution is that the path is gone (a file the PR renamed and the stack also changed)
+                git("update-index", "--force-remove", "--", path, cwd=work, env=env)
+                continue
             written = _hash_object(work, directory_ / "resolved" / (path + RESOLVED_SUFFIX))
             if written != entry["resolved"]:
                 return None, [f"{path}: the recorded resolved file does not match its recorded id"], {}
