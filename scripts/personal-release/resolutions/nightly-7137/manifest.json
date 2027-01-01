@@ -1,0 +1,16 @@
+{
+  "description": "nightly 7137 (7a93e6fa8d66) on the stack of the 7124 candidate: upstream's stoppedWithParent guard meets the fork's firstTaskId (originalTaskId) for a forked thread's first delegated task; both kept.",
+  "fork_main": "889ab9726ac",
+  "upstream_target": "7a93e6fa8d66ee4c6ff4ba14a35730295b1de382",
+  "merge_base": "890b3d0835437944f9bfcb6c26437706b5d62a4a",
+  "conflicts": [
+    {
+      "path": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "ours": "a99a0620b6aea2d5fbc7d5d68e627e60049c0cf0",
+      "base": "d6befad011697946af63e320706eab06a1ca2ff1",
+      "theirs": "fee190e9c184a293f7343b33924e82b6cdb506be",
+      "resolved": "9b5961a0dfba692ee1af3817b837fb837d96f136"
+    }
+  ],
+  "adaptations": []
+}
