@@ -38,7 +38,6 @@ interface LabsEnvironment {
 type MachineBetaSetting =
   | "deleteOldToolCalls"
   | "threadGroupsEnabled"
-  | "leadsEnabled"
   | "backgroundCompactionEnabled";
 
 const updateSettings = (environmentId: EnvironmentId, patch: ServerSettingsPatch) =>
@@ -72,9 +71,6 @@ export function LabsScreen() {
   const threadGroups = environments.filter(
     (entry) => entry.config.environment.capabilities.threadGroups,
   );
-  const leads = environments.filter(
-    (entry) => entry.config.environment.capabilities.leads === true,
-  );
   const oldToolCalls = environments.filter(
     (entry) => entry.config.environment.capabilities.deleteOldToolCalls === true,
   );
@@ -95,17 +91,6 @@ export function LabsScreen() {
               environment={entry}
               setting="threadGroupsEnabled"
             />
-          ))}
-        </GroupedSection>
-      )}
-      {leads.length === 0 ? null : (
-        <GroupedSection
-          key="lead-mode"
-          title={m(msg`Beta: ${{ feature: m(msg("T3 Leads")) }}`)}
-          footer={m(msg("Let one thread run your other threads for you."))}
-        >
-          {leads.map((entry) => (
-            <MachineBetaRow key={entry.environmentId} environment={entry} setting="leadsEnabled" />
           ))}
         </GroupedSection>
       )}

@@ -4,7 +4,7 @@
  *
  * @module ManagedPolicy
  */
-import { upgradeLegacyCaptainPolicySettings } from "@t3tools/contracts/legacyCaptain";
+import { upgradeLegacyLeadPolicySettings } from "@t3tools/contracts/legacyLead";
 import * as NodeModule from "node:module";
 
 import { ManagedPolicyDocument, type ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
@@ -82,8 +82,8 @@ export function deniedBy(
  * Settings since removed. A policy that locked one off still applies: links and the MCP gateway
  * become limits, and Simlock pools a locked empty list.
  */
-const withLegacyCaptainPolicy = (document: ManagedPolicyDocument): ManagedPolicyDocument => {
-  const settings = upgradeLegacyCaptainPolicySettings(document.settings);
+const withLegacyLeadPolicy = (document: ManagedPolicyDocument): ManagedPolicyDocument => {
+  const settings = upgradeLegacyLeadPolicySettings(document.settings);
   return settings === document.settings || settings === undefined
     ? document
     : { ...document, settings };
@@ -119,7 +119,7 @@ export const fromDocument = Effect.fn("ManagedPolicy.fromDocument")(function* (
   input: ManagedPolicyDocument | undefined,
 ) {
   const document =
-    input === undefined ? undefined : withRetiredSettings(withLegacyCaptainPolicy(input));
+    input === undefined ? undefined : withRetiredSettings(withLegacyLeadPolicy(input));
   if (document === undefined) {
     return ManagedPolicy.of({
       path,

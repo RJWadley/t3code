@@ -1,11 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  OrchestrationV2AppThreadJson,
-  OrchestrationV2TurnItemJson,
-} from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { migrationManifest, runMigrations } from "./Migrations.ts";
@@ -41,13 +36,16 @@ const renamedTopLevel = (text: string) =>
     ]),
   );
 
-const decodeThread = Schema.decodeUnknownSync(OrchestrationV2AppThreadJson);
-const decodeItem = Schema.decodeUnknownSync(OrchestrationV2TurnItemJson);
-
 const memory = NodeSqliteClient.layer({ filename: ":memory:" });
 
 const FORK_MIGRATION_BEFORE_RENAME = 192;
 const RENAME_ID = forkMigrations.find(([, name]) => name === "LeadRename")![0];
+
+// Migration 194 on its own: the migrator goes on to 195, which returns the names this one changes.
+const applyLeadRename = Effect.gen(function* () {
+  const [, , load] = forkMigrations.find(([id]) => id === RENAME_ID)!;
+  yield* (yield* Effect.promise(load)).default;
+});
 
 // The fork as it was deployed with Captain mode: upstream through the migration before the first
 // fork one, then that fork migration, recorded the way the migrator does.
@@ -110,14 +108,7 @@ describe("renaming captains to leads in a database that has them", () => {
         Object.keys(TYPES),
       );
 
-      const executed = yield* runMigrations();
-
-      // Upstream's next migration and the rename, in the ids the fork records for them.
-      assert.deepStrictEqual(
-        executed,
-        migrationManifest.filter(([id]) => id > FORK_MIGRATION_BEFORE_RENAME),
-      );
-      assert.strictEqual(executed.at(-1)?.[0], RENAME_ID);
+      yield* applyLeadRename;
 
       const after = {
         events: yield* read("orchestration_events", "sequence"),
@@ -141,34 +132,28 @@ describe("renaming captains to leads in a database that has them", () => {
         assert.deepStrictEqual({ ...now, command_type: 0 }, { ...row, command_type: 0 });
       });
 
-      assert.deepStrictEqual(yield* runMigrations(), []);
+      yield* applyLeadRename;
+      yield* applyLeadRename; // and stays done
     }).pipe(Effect.provide(memory)),
   );
 
-  it.effect(
-    "renames a database that already ran nightly 7058 without leads, running only LeadRename",
-    () =>
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        // What a 7058 build writes: upstream through 192, recorded as 193, and the fork's 192 below it.
-        yield* runMigrations({ toMigrationInclusive: 192 });
-        const before = (yield* sql<{ readonly migration_id: number }>`
+  it.effect("renames the rows of a database that already ran nightly 7058 without leads", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // What a 7058 build writes: upstream through 192, recorded as 193, and the fork's 192 below it.
+      yield* runMigrations({ toMigrationInclusive: 192 });
+      const before = (yield* sql<{ readonly migration_id: number }>`
         SELECT migration_id FROM effect_sql_migrations ORDER BY migration_id
       `).map((row) => row.migration_id);
-        assert.deepStrictEqual(before.slice(-2), [192, 193]);
-        yield* insertLegacyRows;
+      assert.deepStrictEqual(before.slice(-2), [192, 193]);
+      yield* insertLegacyRows;
 
-        const executed = yield* runMigrations();
+      yield* applyLeadRename;
 
-        assert.deepStrictEqual(
-          executed.map(([id, name]) => `${id}_${name}`),
-          [`${RENAME_ID}_LeadRename`],
-        );
-        const threads = yield* read("orchestration_v2_projection_threads", "thread_id");
-        assert.isTrue(threads.some((row) => "lead" in JSON.parse(row.payload_json!)));
-        assert.isFalse(threads.some((row) => "captain" in JSON.parse(row.payload_json!)));
-        assert.deepStrictEqual(yield* runMigrations(), []);
-      }).pipe(Effect.provide(memory)),
+      const threads = yield* read("orchestration_v2_projection_threads", "thread_id");
+      assert.isTrue(threads.some((row) => "lead" in JSON.parse(row.payload_json!)));
+      assert.isFalse(threads.some((row) => "captain" in JSON.parse(row.payload_json!)));
+    }).pipe(Effect.provide(memory)),
   );
 
   it.effect("leaves rows that name no captain, and text that says captain, alone", () =>
@@ -183,7 +168,7 @@ describe("renaming captains to leads in a database that has them", () => {
       const marked = yield* sql<{ readonly thread_id: string; readonly payload_json: string }>`
         SELECT thread_id, payload_json FROM orchestration_v2_projection_threads WHERE title = 'The captain'
       `;
-      yield* runMigrations();
+      yield* applyLeadRename;
       const now = yield* sql<{ readonly payload_json: string; readonly title: string }>`
         SELECT title, payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ${marked[0]!.thread_id}
       `;
@@ -194,28 +179,6 @@ describe("renaming captains to leads in a database that has them", () => {
       assert.deepStrictEqual(payload.nested, { captain: true });
       assert.isFalse("captain" in payload);
     }).pipe(Effect.provide(memory)),
-  );
-
-  it.effect(
-    "leaves what an upgraded database reads as threads and markers the new code decodes",
-    () =>
-      Effect.gen(function* () {
-        yield* deployedWithCaptains;
-        yield* runMigrations();
-        const threads = yield* read("orchestration_v2_projection_threads", "thread_id");
-        const decoded = threads.map((row) => decodeThread(JSON.parse(row.payload_json!)));
-        // One thread is still a captain (now a lead), another's role ended.
-        assert.isTrue(decoded.some((thread) => thread.lead != null));
-        assert.isTrue(decoded.some((thread) => thread.leadEndedAt != null));
-        const items = yield* read("orchestration_v2_projection_turn_items", "turn_item_id");
-        const markers = items.flatMap((row) => {
-          const item = decodeItem(JSON.parse(row.payload_json!));
-          return item.type === "system_notice" && item.leadThread !== undefined
-            ? [item.leadThread]
-            : [];
-        });
-        assert.isAbove(markers.length, 0);
-      }).pipe(Effect.provide(memory)),
   );
 
   it.effect("installs a clean database with the same history an upgrade ends on", () =>

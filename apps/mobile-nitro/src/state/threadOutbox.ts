@@ -1,5 +1,5 @@
 import { setBackgroundUse } from "@t3tools/client-runtime/connection";
-import { upgradeLegacyCaptainStartFlag } from "@t3tools/contracts/legacyCaptain";
+import { upgradeLegacyLeadStartFlag } from "@t3tools/contracts/legacyLead";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { visibleThreadRefs } from "@t3tools/client-runtime/state/threads";
@@ -90,8 +90,8 @@ const QueuedNewChat = Schema.Struct({
   repositories: Schema.optional(Schema.Array(Schema.String)),
   /** A pull request whose worktree the thread runs in, checked out at its head first. */
   pullRequestReference: Schema.optional(Schema.String),
-  /** The thread starts as a lead. */
-  lead: Schema.optional(Schema.Boolean),
+  /** The thread starts as a captain. */
+  captain: Schema.optional(Schema.Boolean),
   /** The group the thread starts in, under the group's name when it is sent. */
   group: Schema.optional(ThreadGroup),
   /** Context chips the first message carries, such as the pull request it is about. */
@@ -422,7 +422,7 @@ async function deliver(chat: QueuedNewChat) {
               branch: workspace.branch,
               worktreePath: workspace.worktreePath,
               createdAt: chat.createdAt,
-              ...(chat.lead ? { lead: true } : {}),
+              ...(chat.captain ? { captain: true } : {}),
               ...(chat.group &&
               appAtomRegistry.get(serverEnvironment.threadGroupsEnabledAtom(chat.environmentId))
                 ? {
@@ -547,7 +547,7 @@ export function startThreadOutbox(): Promise<boolean> {
       const saved = raw === undefined ? Option.none() : decodeFile(raw);
       // One unreadable chat drops only itself.
       const chats = Option.isSome(saved)
-        ? saved.value.chats.map(upgradeLegacyCaptainStartFlag).filter(isQueuedNewChat)
+        ? saved.value.chats.map(upgradeLegacyLeadStartFlag).filter(isQueuedNewChat)
         : [];
       if (chats.length > 0) {
         const pairings = await readPairings();

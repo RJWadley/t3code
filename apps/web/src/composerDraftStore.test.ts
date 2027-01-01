@@ -1186,22 +1186,22 @@ describe("composerDraftStore project draft thread mapping", () => {
     expect(hydrated.logicalProjectDraftThreadKeyByLogicalProjectKey[logicalKey]).toBe(draftId);
   });
 
-  it("keeps a draft saved while leads were captains starting as a lead", () => {
+  it("keeps a draft saved while captains were leads starting as a captain", () => {
     const store = useComposerDraftStore.getState();
     store.setProjectDraftThreadId(projectRef, draftId, { threadId });
-    store.setDraftThreadContext(draftId, { lead: true });
+    store.setDraftThreadContext(draftId, { captain: true });
     const saved = JSON.parse(
       JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
     );
-    expect(saved.draftThreadsByThreadKey[draftId].lead).toBe(true);
-    // The same draft as the build that called them captains wrote it.
-    const { lead: _lead, ...draftThread } = saved.draftThreadsByThreadKey[draftId];
-    saved.draftThreadsByThreadKey[draftId] = { ...draftThread, captain: true };
+    expect(saved.draftThreadsByThreadKey[draftId].captain).toBe(true);
+    // The same draft as the build that called them leads wrote it.
+    const { captain: _captain, ...draftThread } = saved.draftThreadsByThreadKey[draftId];
+    saved.draftThreadsByThreadKey[draftId] = { ...draftThread, lead: true };
     const hydrated = useComposerDraftStore.persist.getOptions().merge!(
       saved,
       useComposerDraftStore.getInitialState(),
     );
-    expect(hydrated.draftThreadsByThreadKey[draftId]?.lead).toBe(true);
+    expect(hydrated.draftThreadsByThreadKey[draftId]?.captain).toBe(true);
   });
 
   it("rotates a failed bootstrap thread id without losing its draft", () => {

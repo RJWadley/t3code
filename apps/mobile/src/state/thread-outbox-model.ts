@@ -1,5 +1,5 @@
 import { type M, msg } from "gt-react-native";
-import { upgradeLegacyCaptainStartFlagIn } from "@t3tools/contracts/legacyCaptain";
+import { upgradeLegacyLeadStartFlagIn } from "@t3tools/contracts/legacyLead";
 import {
   clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
@@ -61,7 +61,7 @@ const QueuedThreadCreationSchema = Schema.Struct({
   pullRequestReference: Schema.optional(Schema.String),
   repositories: Schema.optional(Schema.Array(Schema.String)),
   startsFromRepositoryDefaults: Schema.optional(Schema.Boolean),
-  lead: Schema.optional(Schema.Boolean),
+  captain: Schema.optional(Schema.Boolean),
   group: Schema.optional(ThreadGroup),
 });
 
@@ -88,7 +88,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
 
 const decodeQueuedThreadMessageRecord = Schema.decodeUnknownSync(QueuedThreadMessageSchema);
 const decodeStoredQueuedThreadMessage = (raw: unknown) =>
-  decodeQueuedThreadMessageRecord(upgradeLegacyCaptainStartFlagIn(raw, "creation"));
+  decodeQueuedThreadMessageRecord(upgradeLegacyLeadStartFlagIn(raw, "creation"));
 const encodeStoredQueuedThreadMessage = Schema.encodeUnknownSync(QueuedThreadMessageSchema);
 
 export interface QueuedThreadCreation {
@@ -104,8 +104,8 @@ export interface QueuedThreadCreation {
   readonly repositories?: ReadonlyArray<string>;
   /** The project folder is no Git repository, so a new worktree needs no base branch. */
   readonly startsFromRepositoryDefaults?: boolean;
-  /** The thread starts as a lead. */
-  readonly lead?: boolean;
+  /** The thread starts as a captain. */
+  readonly captain?: boolean;
   /** The group the new thread joins, as the draft stored it. */
   readonly group?: ThreadGroup;
 }

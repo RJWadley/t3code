@@ -200,10 +200,10 @@ const takeOverOrGiveBack = Effect.fn("ThreadToolkit.takeOverOrGiveBack")(functio
 }) {
   const { threads, projection, caller } = yield* readThread(input.threadId);
   const { id, lineage } = projection.thread;
-  if (caller === undefined || caller.lead == null) {
+  if (caller === undefined || caller.captain == null) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
-      message: "Only a lead can take over or give back threads.",
+      message: "Only a captain can take over or give back threads.",
     });
   }
   if (input.action === "give_back" && lineage.parentThreadId !== caller.id) {
@@ -214,13 +214,13 @@ const takeOverOrGiveBack = Effect.fn("ThreadToolkit.takeOverOrGiveBack")(functio
   }
   const result = yield* threads
     .dispatch({
-      type: "thread.lead.assign",
+      type: "thread.captain.assign",
       commandId: yield* newCommandId(),
       threadId: id,
-      byLead: true,
+      byCaptain: true,
       ...(input.action === "take_over"
-        ? { leadThreadId: caller.id }
-        : { leadThreadId: null, expectedLeadThreadId: caller.id }),
+        ? { captainThreadId: caller.id }
+        : { captainThreadId: null, expectedCaptainThreadId: caller.id }),
     })
     .pipe(Effect.mapError(dispatchFailure));
   return { sequence: result.sequence };
@@ -666,9 +666,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       return { sequence: result.sequence };
     }),
   ),
-  t3_lead_thread: writesThread(takeOverOrGiveBack),
-  // A session that cached the tool under the name it had while leads were captains.
   t3_captain_thread: writesThread(takeOverOrGiveBack),
+  // A session that cached the tool under the name it had while captains were leads.
+  t3_lead_thread: writesThread(takeOverOrGiveBack),
   t3_thread_group: writesThread((input) =>
     Effect.gen(function* () {
       yield* threadGroupsOn;

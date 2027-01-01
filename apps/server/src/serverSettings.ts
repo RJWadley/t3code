@@ -1,7 +1,7 @@
 import type { McpServerName, McpServerProjectOverride } from "@t3tools/contracts/agentTools";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
-import { upgradeLegacyCaptainSettings } from "@t3tools/contracts/legacyCaptain";
+import { upgradeLegacyLeadSettings } from "@t3tools/contracts/legacyLead";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProjectScript } from "@t3tools/contracts/project";
@@ -874,7 +874,7 @@ function decodeSettingsFile(
   const parsed = decodeSettingsFileJsonExit(raw);
   const sanitized = Exit.isFailure(parsed)
     ? parsed
-    : Exit.succeed(skipInvalidProviderInstances(upgradeLegacyCaptainSettings(parsed.value)));
+    : Exit.succeed(skipInvalidProviderInstances(upgradeLegacyLeadSettings(parsed.value)));
   const decoded = Exit.isFailure(sanitized)
     ? sanitized
     : decodePersistedServerSettingsExit(

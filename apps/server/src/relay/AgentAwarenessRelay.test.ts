@@ -394,14 +394,14 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
-  it.effect("an approval follows its thread to a lead", () =>
+  it.effect("an approval follows its thread to a captain", () =>
     Effect.gen(function* () {
-      const leadId = ThreadId.make("relay-lead");
+      const captainId = ThreadId.make("relay-captain");
       const approval = { status: "completed" as const };
       const own = { rootThreadId: THREAD_ID, parentThreadId: null, relationshipToParent: null };
       const under = {
-        rootThreadId: leadId,
-        parentThreadId: leadId,
+        rootThreadId: captainId,
+        parentThreadId: captainId,
         relationshipToParent: "subagent" as const,
       };
       const shells = yield* Ref.make(
@@ -409,12 +409,12 @@ describe("AgentAwarenessRelay", () => {
           [THREAD_ID, shell(approval)],
           [CHILD_THREAD_ID, waitingChild()],
           [
-            leadId,
+            captainId,
             shell({
               ...approval,
-              id: leadId,
-              lineage: { ...own, rootThreadId: leadId },
-              lead: { promotedAt: NOW },
+              id: captainId,
+              lineage: { ...own, rootThreadId: captainId },
+              captain: { promotedAt: NOW },
             }),
           ],
         ]),
@@ -432,12 +432,12 @@ describe("AgentAwarenessRelay", () => {
       assert.equal(last(THREAD_ID), "waiting_for_approval");
       const child = waitingChild();
       yield* setShell(shell({ ...approval, lineage: under }));
-      yield* setShell({ ...child, lineage: { ...child.lineage, rootThreadId: leadId } });
+      yield* setShell({ ...child, lineage: { ...child.lineage, rootThreadId: captainId } });
       yield* relay.publishThread(THREAD_ID);
       yield* relay.publishThread(CHILD_THREAD_ID);
       yield* TestClock.adjust("5 seconds");
       yield* relay.drain;
-      assert.equal(last(leadId), "waiting_for_approval");
+      assert.equal(last(captainId), "waiting_for_approval");
     }),
   );
 
@@ -574,10 +574,10 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
-  it.effect("asks the user what a lead left open once its turn is over", () =>
+  it.effect("asks the user what a captain left open once its turn is over", () =>
     Effect.gen(function* () {
-      const lead = (overrides: Partial<OrchestrationV2ThreadShell>) =>
-        shell({ lead: { promotedAt: NOW }, ...overrides });
+      const captain = (overrides: Partial<OrchestrationV2ThreadShell>) =>
+        shell({ captain: { promotedAt: NOW }, ...overrides });
       const child = waitingChild({
         pendingRuntimeRequest: {
           id: RuntimeRequestId.make("child-question"),
@@ -586,7 +586,7 @@ describe("AgentAwarenessRelay", () => {
           blocking: true,
         },
       });
-      const parent = yield* Ref.make(lead({ activityRunStatus: "running" }));
+      const parent = yield* Ref.make(captain({ activityRunStatus: "running" }));
       const { relay, publications } = yield* makeTestRelay({
         readShell: (threadId) => (threadId === child.id ? Effect.succeed(child) : Ref.get(parent)),
       });
@@ -599,7 +599,7 @@ describe("AgentAwarenessRelay", () => {
 
       yield* Ref.set(
         parent,
-        lead({
+        captain({
           status: "completed",
           latestRunCompletedAt: DateTime.makeUnsafe("2026-09-04T12:01:00.000Z"),
           latestRunQuiet: true,
@@ -609,8 +609,8 @@ describe("AgentAwarenessRelay", () => {
       assert.isTrue(publications.at(-1)?.url.includes(`/threads/${THREAD_ID}/`) ?? false);
       assert.equal(publications.at(-1)?.state?.phase, "waiting_for_input");
 
-      // The lead's next turn does not take the question back, or its end would ring again.
-      yield* Ref.set(parent, lead({ activityRunStatus: "running" }));
+      // The captain's next turn does not take the question back, or its end would ring again.
+      yield* Ref.set(parent, captain({ activityRunStatus: "running" }));
       yield* relay.publishThread(THREAD_ID);
       assert.lengthOf(publications, 2);
     }),

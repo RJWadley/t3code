@@ -71,33 +71,33 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
     }),
   );
 
-  it.effect("keeps a lock written while leads were captains", () =>
+  it.effect("keeps a lock written while captains were leads", () =>
     Effect.gen(function* () {
       const locked = yield* loadFrom(
         JSON.stringify({
           schemaVersion: 1,
           organization: "Example Corp",
-          settings: { captainModeEnabled: { value: false, locked: true } },
+          settings: { leadsEnabled: { value: false, locked: true } },
         }),
       );
-      assert.deepEqual(locked.summary?.lockedSettings, ["leadsEnabled"]);
+      assert.deepEqual(locked.summary?.lockedSettings, ["captainsEnabled"]);
       const settings = locked.settings.applyLocks({
         ...locked.settings.defaults,
-        leadsEnabled: true,
+        captainsEnabled: true,
       });
-      assert.isFalse(settings.leadsEnabled);
+      assert.isFalse(settings.captainsEnabled);
       // A policy that already uses the new name wins over a stale old one.
       const both = yield* loadFrom(
         JSON.stringify({
           schemaVersion: 1,
           organization: "Example Corp",
           settings: {
-            captainModeEnabled: { value: true, locked: false },
-            leadsEnabled: { value: false, locked: true },
+            leadsEnabled: { value: true, locked: false },
+            captainsEnabled: { value: false, locked: true },
           },
         }),
       );
-      assert.deepEqual(both.summary?.lockedSettings, ["leadsEnabled"]);
+      assert.deepEqual(both.summary?.lockedSettings, ["captainsEnabled"]);
     }),
   );
 

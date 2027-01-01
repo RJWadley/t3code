@@ -543,10 +543,10 @@ import {
   SourceControlSignInResult,
 } from "./sourceControl.ts";
 import {
-  upgradeLegacyCaptainCommand,
-  upgradeLegacyCaptainSettings,
-  withLegacyCaptainNames,
-} from "./legacyCaptain.ts";
+  upgradeLegacyLeadCommand,
+  upgradeLegacyLeadSettings,
+  withLegacyLeadNames,
+} from "./legacyLead.ts";
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
@@ -1207,7 +1207,7 @@ const WsServerGetSettingsRpc = Rpc.make(WS_METHODS.serverGetSettings, {
 
 const WsServerUpdateSettingsRpc = Rpc.make(WS_METHODS.serverUpdateSettings, {
   payload: Schema.Struct({
-    patch: withLegacyCaptainNames(ClientServerSettingsPatch, upgradeLegacyCaptainSettings),
+    patch: withLegacyLeadNames(ClientServerSettingsPatch, upgradeLegacyLeadSettings),
     providerInstanceMutation: Schema.optionalKey(ProviderInstanceMutation),
     /** Opt-in: encode the reply as default-stripped sparse settings when `settingsDefaultsDigest` matches. */
     sparseResult: Schema.optionalKey(Schema.Boolean),
@@ -2392,10 +2392,10 @@ const WsSubscribeDeviceStateRpc = Rpc.make(WS_METHODS.subscribeDeviceState, {
 });
 
 const WsOrchestrationV2DispatchCommandRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
-  // A client or outbox from before the rename still sends the Captain names.
-  payload: withLegacyCaptainNames(
+  // A client or outbox from before the rename still sends the Lead names.
+  payload: withLegacyLeadNames(
     OrchestrationV2RpcSchemas.dispatchCommand.input,
-    upgradeLegacyCaptainCommand,
+    upgradeLegacyLeadCommand,
   ),
   success: OrchestrationV2RpcSchemas.dispatchCommand.output,
   error: Schema.Union([OrchestrationV2DispatchCommandError, EnvironmentAuthorizationError]),

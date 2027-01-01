@@ -530,33 +530,33 @@ describe("Spec: Context milestone reminders", () => {
     );
   });
 
-  describe("leads", () => {
-    const leadStory = Story.make({
-      name: "context-milestones-lead",
-      settings: { contextMilestoneRemindersEnabled: true, leadsEnabled: true },
+  describe("captains", () => {
+    const captainStory = Story.make({
+      name: "context-milestones-captain",
+      settings: { contextMilestoneRemindersEnabled: true, captainsEnabled: true },
       serverWorkers,
     });
-    it.effect("reminds a lead through its agent channel, never as a user message", () =>
-      leadStory(
+    it.effect("reminds a captain through its agent channel, never as a user message", () =>
+      captainStory(
         Story.runningTurn(worker, "set up"),
         Story.emit(Provider.turnCompleted(worker)),
-        Story.when(Thread.lead(worker, true)),
+        Story.when(Thread.captain(worker, true)),
         Story.call(Provider.unloadThread, { threadId: worker }),
         Story.succeed(Provider.unloadThread),
         Story.when(Thread.queue(worker, "run the release")),
-        Story.turnStarts(worker, /^run the release\n\n\[T3 Code: you are the lead/),
+        Story.turnStarts(worker, /^run the release\n\n\[T3 Code: you are the captain/),
         reading(960_000),
-        // The lead's brief rides along with every message it hears, reminders included.
+        // The captain's brief rides along with every message it hears, reminders included.
         Story.call(Provider.steerTurn, {
           threadId: worker,
-          text: /^\[context-monitor\] Context is at 96%[\s\S]*\[T3 Code: you are the lead; never do work yourself\. Call `message_user` only when a request finishes/,
+          text: /^\[context-monitor\] Context is at 96%[\s\S]*\[T3 Code: you are the captain; never do work yourself\. Call `message_user` only when a request finishes/,
         }),
         Story.succeed(Provider.steerTurn),
         Story.emit(Provider.steerUpdated(worker, { status: "completed" })),
         Story.projection(worker, (projection) => {
           const message = projection.messages.find((item) => item.notification !== undefined);
           assert.strictEqual(message?.createdBy, "agent");
-          // The lead is not asked to reply to a reminder.
+          // The captain is not asked to reply to a reminder.
           assert.isFalse(
             projection.turnItems.some(
               (item) => item.type === "user_message" && item.text.includes("[context-monitor]"),

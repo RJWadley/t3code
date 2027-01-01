@@ -987,18 +987,18 @@ it.live("a thread moves with the conversation it shows, across forks and rewinds
       });
       yield* rewind(yield* send(forkId, "REWOUND_IN_FORK"));
 
-      const asked = yield* send(threadId, "TO_LEAD");
+      const asked = yield* send(threadId, "TO_CAPTAIN");
       const source = yield* a.orchestrator.getThreadProjection(threadId);
       const hidden = source.turnItems.findLast((item) => item.type === "assistant_message")!;
       const promoted = {
         ...source.thread,
-        lead: { promotedAt: DateTime.formatIso(asked.requestedAt) },
+        captain: { promotedAt: DateTime.formatIso(asked.requestedAt) },
       };
       yield* a.sink.write({
         events: [
           {
             type: "thread.metadata-updated",
-            id: EventId.make("event:lead"),
+            id: EventId.make("event:captain"),
             threadId,
             occurredAt: asked.requestedAt,
             payload: promoted,
@@ -1014,8 +1014,8 @@ it.live("a thread moves with the conversation it shows, across forks and rewinds
               ordinal: hidden.ordinal + 1,
               type: "dynamic_tool",
               toolName: "mcp__t3-code__message_user",
-              input: { message: "SENT_BY_LEAD" },
-              output: { sentMessage: "SENT_BY_LEAD" },
+              input: { message: "SENT_BY_CAPTAIN" },
+              output: { sentMessage: "SENT_BY_CAPTAIN" },
             },
           },
         ],
@@ -1031,12 +1031,12 @@ it.live("a thread moves with the conversation it shows, across forks and rewinds
         "user: IN_FORK",
         reply,
       ]);
-      // A lead's own text stays hidden. What it sent the user moves.
+      // A captain's own text stays hidden. What it sent the user moves.
       expect(yield* moved(threadId)).toEqual([
         "user: BEFORE_FORK",
         reply,
-        "user: TO_LEAD",
-        "assistant: SENT_BY_LEAD",
+        "user: TO_CAPTAIN",
+        "assistant: SENT_BY_CAPTAIN",
       ]);
     }),
   ).pipe(Effect.provide(layerTestHost)),
@@ -2619,30 +2619,30 @@ it.live("a listed machine with an ambiguous project leaves the project choice to
   ).pipe(Effect.provide(layerWithOwnMachines(box.environmentId))),
 );
 
-it.live("a lead keeps the card, since a move does not carry its role or its workers", () =>
+it.live("a captain keeps the card, since a move does not carry its role or its workers", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { a, releaseTurn } = yield* makeRunningThread({
         linkAccess: "full-access",
-        settings: { leadsEnabled: true },
+        settings: { captainsEnabled: true },
         create: (laptopEnv, repo) =>
           laptopEnv.orchestrator.dispatch({
             type: "thread.create",
             createdBy: "user",
             creationSource: "web",
-            commandId: CommandId.make("command:create:lead"),
+            commandId: CommandId.make("command:create:captain"),
             threadId,
             projectId: ProjectId.make("project:laptop"),
-            title: "Lead",
+            title: "Captain",
             modelSelection,
             runtimeMode: "full-access",
             interactionMode: "default",
             branch: null,
             worktreePath: repo,
-            lead: true,
+            captain: true,
           }),
       });
-      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.lead).toBeTruthy();
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.captain).toBeTruthy();
       const answer = yield* agentAsks(a, {
         environmentId: box.environmentId,
         projectId: boxProject,

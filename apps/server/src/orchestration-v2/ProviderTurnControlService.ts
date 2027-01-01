@@ -25,7 +25,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import { finalAnswerMayBeWriting } from "./AnswerInProgress.ts";
 import * as EventSink from "./EventSink.ts";
-import { markMovesTold, readUntoldMoves, withLeadNote, withUntoldMoves } from "./lead.ts";
+import { markMovesTold, readUntoldMoves, withCaptainNote, withUntoldMoves } from "./captain.ts";
 import {
   isContextMilestoneNotice,
   isLaunchCompletion,
@@ -506,13 +506,13 @@ export const layer: Layer.Layer<
               records: message.context?.records ?? [],
             }),
           );
-          const { lead } = yield* projections.getThread(input.threadId);
+          const { captain } = yield* projections.getThread(input.threadId);
           const untoldMoves =
-            lead == null ? [] : yield* readUntoldMoves(projections, input.threadId);
-          const leadText =
-            lead == null
+            captain == null ? [] : yield* readUntoldMoves(projections, input.threadId);
+          const captainText =
+            captain == null
               ? steerText
-              : withUntoldMoves(withLeadNote(steerText, storedMessage), untoldMoves);
+              : withUntoldMoves(withCaptainNote(steerText, storedMessage), untoldMoves);
           // The answer can start after the steer was accepted and before it is delivered. A steer
           // that finds one being written is declined, so it runs as the next turn, once, and never
           // restarts the response in progress.
@@ -556,7 +556,7 @@ export const layer: Layer.Layer<
                 declineDuringAnswer: true,
                 message: {
                   messageId: message.id,
-                  text: leadText,
+                  text: captainText,
                   attachments: message.attachments,
                   createdBy: message.createdBy,
                   creationSource: message.creationSource,
@@ -613,7 +613,7 @@ export const layer: Layer.Layer<
               events.length === 0 ? Effect.void : eventSink.write({ events }),
             ),
             Effect.catchCause((cause) =>
-              Effect.logWarning("Could not record what a lead was told", {
+              Effect.logWarning("Could not record what a captain was told", {
                 threadId: input.threadId,
                 cause,
               }),

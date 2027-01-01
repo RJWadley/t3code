@@ -27,6 +27,7 @@ import {
 const SHIPPED_FORK_MIGRATIONS: Array<readonly [number, string]> = [
   [192, "ContextMilestones"],
   [194, "LeadRename"],
+  [195, "CaptainRename"],
 ];
 
 const firstForkId = SHIPPED_FORK_MIGRATIONS[0]![0];
@@ -55,10 +56,14 @@ const schema = Effect.gen(function* () {
 const deployedAtLastForkMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* runMigrations({ toMigrationInclusive: upstreamMigrationId(lastForkId) });
-  const [, name, load] = forkMigrations.find(([id]) => id === lastForkId)!;
-  const migration = yield* Effect.promise(load);
-  yield* migration.default;
-  yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (${lastForkId}, ${name})`;
+  const done = new Set((yield* history).map(([id]) => id));
+  // Every fork migration the partial target did not reach, in order, so none is missing from the history.
+  for (const [id, name, load] of forkMigrations) {
+    if (done.has(id)) continue;
+    const migration = yield* Effect.promise(load);
+    yield* migration.default;
+    yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (${id}, ${name})`;
+  }
 });
 
 describe("fork migration numbering", () => {

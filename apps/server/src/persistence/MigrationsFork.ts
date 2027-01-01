@@ -8,6 +8,7 @@ type Entry<Load> = readonly [id: number, name: string, load: Load];
 export const forkMigrations = [
   [192, "ContextMilestones", () => import("./MigrationsFork/192_ContextMilestones.ts")],
   [194, "LeadRename", () => import("./MigrationsFork/194_LeadRename.ts")],
+  [195, "CaptainRename", () => import("./MigrationsFork/195_CaptainRename.ts")],
 ] as const;
 
 type ForkIds = ReadonlyArray<number>;
