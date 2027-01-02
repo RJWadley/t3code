@@ -56,6 +56,14 @@
         {
           "paths": ["docs/user/subagents.md"],
           "reason": "Left as on the fork: the fork's nightly merge emptied the file and the PR no longer has a Captains section there."
+        },
+        {
+          "paths": ["apps/server/src/mcp/captainTools.ts"],
+          "reason": "The fork's own additions to a file the PR adds: agent-requested compaction (26c8b65e75e) puts t3_thread_compact in the set a captain may call, and the compatibility commit keeps t3_lead_thread callable, never listed, for sessions from the Lead builds. Neither is a port of the PR, so both must survive the PR being merged."
+        },
+        {
+          "paths": ["packages/client-runtime/src/state/captain.ts"],
+          "reason": "The compatibility commit reads a role marker under both id prefixes so threads from the Lead builds keep their history. It is the fork's own change, not a port of the PR."
         }
       ],
       "accept_upstream_paths": []
