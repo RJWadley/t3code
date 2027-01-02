@@ -1,0 +1,204 @@
+{
+  "description": "nightly 7157 (v0.1.19-nightly.20270102.7157): the stack (on 7146) merged with the tag conflicts in 28 files. Upstream's websocket changes (a configured projects folder rides along with the config snapshot and its updates) meet the fork's release advertisement in ws.ts, and both kept; upstream's cross-machine takeover (t3_captain_thread with an environment) is the handler, with the old t3_lead_thread name keeping its local-only one; upstream's first-segment fold meets the fork's fold of a live steered turn; the fork's protection of an answer being written joins upstream's deferred-steer queueing; the fork's auto-move setting sits beside upstream's new handoff helpers; upstream's remote-environments page replaces the page the fork had emptied; the catalogs hold both sides' keys, as `gt generate` leaves them.",
+  "fork_main": "d569cb6fd66a4cdcfe8c2a5f4b536bec45bdab4f",
+  "upstream_target": "03895970524b70e5c4ebb07dbcf57450e59ead74",
+  "merge_base": "afed833cbc84ee56883b998e7a1826ce3c8f8458",
+  "conflicts": [
+    {
+      "path": "apps/mobile/src/i18n/translations/de.json",
+      "ours": "a519d535045372d398a260dc8e6358383574147a",
+      "base": "68caa2b287d7337a5e4d132c2768a9deb440bd87",
+      "theirs": "78a0b8c2dce0def1e38fc4b701ce260760f3f8d9",
+      "resolved": "203c722e1a8e2617c0ce14c3307c1c5f68b82f58"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/en.json",
+      "ours": "6ef3347aeeaeae7230467f66886cc06178fba075",
+      "base": "298f764bb0c2db452f71043bb998bd996ab4ed7b",
+      "theirs": "d97ea6f0d701f4e04d554ad0c7ad52f43fc941e6",
+      "resolved": "e44e07f4188455d29c0176df6f1e009ee435e8c8"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/es.json",
+      "ours": "94813f91c93057f860b7123dfee487d1e998f1de",
+      "base": "714c2009efdcdb85970080247b263e1732c00687",
+      "theirs": "284ec09b922f72109f0ba76f66468bc7e3acc105",
+      "resolved": "09dfa01b9f136b7673738aa4b920fc610d6d0220"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/fr.json",
+      "ours": "f7a3f8cfea9eb8b17b33e00be11c1718da2b03c6",
+      "base": "544e8e2cafded3b39e98a25784529825598b7c2f",
+      "theirs": "527ea9397c3f63ec65443160cf629a9982ee6d6b",
+      "resolved": "7845219b8e536c7d2269d89a2382e4caafd78209"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/ja.json",
+      "ours": "20b0765e5ce6cb3d131ab2718fe845f16576257d",
+      "base": "a23c62d9ee478d651b54c33633680bd68b3fcec0",
+      "theirs": "41c3a718a2d48c6f8f871b44b2bb5fdb285fea78",
+      "resolved": "e2b1a18be20c1d5b7d78991cfb32600d983cc859"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/ko.json",
+      "ours": "005c35cb206a4a252b849e89358f75d53e9ab96e",
+      "base": "8d91c3eef9c8ef7de78cf11fb7f2f9bbbee4a578",
+      "theirs": "c4da8af1fdd5fefc056110b6eefe2797bfb0a865",
+      "resolved": "5c413b97932cf18c5595286307e93cbb4b6cb309"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/pl.json",
+      "ours": "394f57fb4d6376448cd77f7706567155af546d4b",
+      "base": "3812a4ff1191d21cd50857abb205f799b55c2323",
+      "theirs": "18c2aa5ab78ac66b373e4a43aae8fe496f25af7c",
+      "resolved": "ee887b2004ec80f1aa78d09fd0e7831c06153e0e"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/pt-BR.json",
+      "ours": "e8405c1134481b24d8b5cd425178d43bb1269387",
+      "base": "025d3f251ee8094988b075a3b9c43afe46966b96",
+      "theirs": "d1e083f62f853e3f1b01312a00dc5080ac7d10cd",
+      "resolved": "4ab1d8f45af5509d529d22471d3ea0550f4bc1c7"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/ru.json",
+      "ours": "b2b53b3345aaffc522504c064d2e928fd2cfd4e1",
+      "base": "715cc4de26ac7d06f8b96eefb97d00ed0c760546",
+      "theirs": "a5efe9c18c0bcee471ddfaaf5b686078dfa4b9d1",
+      "resolved": "2984a69c303a76e418738ef0ded576e7026f5785"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/sv.json",
+      "ours": "6ecd51a991254842ab0ceb6d64423c0203abbbe6",
+      "base": "5c1a35aa21dadb3595b5878ec26d10fc9ad36891",
+      "theirs": "b146c3fbcf05d8b173e1132df051f5501f82bc53",
+      "resolved": "91dbd7d083b2d6d3213381d7b91a5710a35c4dd7"
+    },
+    {
+      "path": "apps/mobile/src/i18n/translations/zh.json",
+      "ours": "e8e21af089f0f563ca3498ed4ec363df6db5e43d",
+      "base": "c7186a42cb80096c3515b9a7ee26fb8ea93cfc78",
+      "theirs": "1439a5b9033df7849631ce74f21bcc96c61de377",
+      "resolved": "f896420378d64b102628b5192e35d54f257bbcd7"
+    },
+    {
+      "path": "apps/server/src/mcp/toolkits/thread/handlers.ts",
+      "ours": "04a20845922aee5931ae1cdfa9ac9aa3d2db1384",
+      "base": "7e904c6cf27e4b4d8ae5bca34b1962ea3a57414a",
+      "theirs": "726ddfb947f2d4ed4791a79ac483874e592e040d",
+      "resolved": "1cdc0a1e56c1678263cd00b00698cec9e22133ef"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "ours": "af250a01cbce8d852f127b7358a812c8e05301c5",
+      "base": "926cb7f979eccfd4254e154b3d01bfe70ffd92c3",
+      "theirs": "0ac393e72f47606d17130d1b76a70c9213a16e37",
+      "resolved": "dd391bfb2783514bd8d796ef9b1fe3e24e2396ff"
+    },
+    {
+      "path": "apps/server/src/peer/handoff/ThreadHandoff.ts",
+      "ours": "0a0e56558cd386d60dc8bc902506ecaf0e6b3570",
+      "base": "9d075e7d0ddface64e3ce5c3a5192ae314c1d1e2",
+      "theirs": "51ee7ec8ee6c9bd8bcbe7ed29f426d14940d409b",
+      "resolved": "b99bf1d9f2dab0dbd398474e224937b23e9be774"
+    },
+    {
+      "path": "apps/server/src/ws.ts",
+      "ours": "c8cc8f5b1f906925295fc11de49f60c340a0a42a",
+      "base": "08d7296bff1b7c5fcf93e81994ee3efe837f13ed",
+      "theirs": "2256003487c3a699d1fbd676543e0404513eece0",
+      "resolved": "8be374329aa0f0e7a1eed06c4e725848db5c2947"
+    },
+    {
+      "path": "apps/web/src/components/chat/MessagesTimeline.logic.ts",
+      "ours": "c19aaa948b620e82ddffd178e2dc53d8bc8c78d7",
+      "base": "440220da0dc14b7ceacc267a3c41badc5b864510",
+      "theirs": "236fe22da4cbc2c2f7f3ce5e9c43f047e6417f9b",
+      "resolved": "94cf2a1aa1065b98092d1b6537b072baff49c825"
+    },
+    {
+      "path": "apps/web/src/i18n/translations/de.json",
+      "ours": "cacd4f62bc6a5317e0df5bf93935cb2f59b14024",
+      "base": "a585e975bd9c6dd71020fffd74c413d0345bd12c",
+      "theirs": "9ab3636700bc16b160a0a80009980d7f1e6289d7",
+      "resolved": "0d6239639de8aed626f0881f670cfbaa111b0ddd"
+    },
+    {
+      "path": "apps/web/src/i18n/translations/en.json",
+      "ours": "c5d6d0e34417d71fa2bf7db7a19423679054d2bb",
+      "base": "7f8aed084d799fe6dc88932ae48f9dab797c8523",
+      "theirs": "37f7518ae1da5541979c8cf6013137d0f6b1c82e",
+      "resolved": "cb88d4e168d2d4a51c7f60a31f1f73fc41fd00a2"
+    },
+    {
+      "path": "apps/web/src/i18n/translations/es.json",
+      "ours": "d8c6db5c6e2ace9972a4ae458de4e56ac38278b6",
+      "base": "e6673655cb3aae8b7dc006b13088c436266b76a5",
+      "theirs": "d9717e4430e684867d281b17eb41fddf58e0ad9b",
+      "resolved": "044116874b5867c4eb09dbe2c044a27f15c0665d"
+    },
+    {
+      "path": "apps/web/src/i18n/translations/fr.json",
+      "ours": "44520b16f08c7f715e2290d44893f63c2b33b619",
+      "base": "928bf61e5efe82556d1060f33d2845236a26f952",
+      "theirs": "3b0512679ff42488e48aab1931b0784dbb7a6798",
+      "resolved": "8036ead84ec1b68a18fffdb0df6e9b5e0af55008"
+    },
+    {
+      "path": "apps/web/src/i18n/translations/ja.json",
+      "ours": "4b9d69c931408822793724dfb22e633342806a0e",
+      "base": "7dd951c247c74e8fdbf533e4bc7919b994e3af08",
+      "theirs": "bf5f97d90ba03199e2bc1f05a92c34731920c891",
+      "resolved": "cc0c6571539113488bfd757d679377f85514bfa8"
+    },
+    {
+      "path": "apps/web/src/i18n/translations/ko.json",
+      "ours": "07520e8f9e63c38fb8e96049d8d3d19a1b29c67f",
+      "base": "802bef5bf13b7c4a9e32db8c9f2f0350ff4ad4c5",
+      "theirs": "39e23e8cabce484c4dceab2b86e5d064e29594a7",
+      "resolved": "d55483501a61156923e5cbb38ca03f8d73802393"
+    },
+    {
+      "path": "apps/web/src/i18n/translations/pl.json",
+      "ours": "df74a0e1ca3e62c55c19ef6d20e0254636c1df6b",
+      "base": "fbbcec9d489aa90f7d2475199f0717dfa06eb985",
+      "theirs": "6b6c749ce4d644624093f0a84c40965755bfc2e6",
+      "resolved": "b38ea35a9bb92546309b6cc7060d3cd5598582a4"
+    },
+    {
+      "path": "apps/web/src/i18n/translations/pt-BR.json",
+      "ours": "a084820ed3825dc7359bef9689c10fb086f976bd",
+      "base": "dad22aefca0762a934e728ebc00f5ccecca99a42",
+      "theirs": "4cfd59c6618408c6ad6838d809dcb6bf9a6b42d7",
+      "resolved": "e2ec386cc01930aaec2156e02e032f515dc6a56c"
+    },
+    {
+      "path": "apps/web/src/i18n/translations/ru.json",
+      "ours": "3a0c815e24ff0ea8ac16135e0d8baa63a3fa52b8",
+      "base": "c7b0260dc23b6c127e33dc258b982508d8322c67",
+      "theirs": "ccc166df4ccbbef4e3a8636a0aad877507931d2f",
+      "resolved": "1140a65a6a51b5e38dcfa10b299bca9f57afdd8c"
+    },
+    {
+      "path": "apps/web/src/i18n/translations/sv.json",
+      "ours": "63d079d8d3d16018e654b224262fc3b77aa096ba",
+      "base": "f02a8d75f39cb8bae5f3598b8c74756fc6852822",
+      "theirs": "868e9be4d94245e278784c1853358c2d46744142",
+      "resolved": "434eb47f8898f12ce32b6c4435797e7af56367b0"
+    },
+    {
+      "path": "apps/web/src/i18n/translations/zh.json",
+      "ours": "4d1df74d8ce4fb47f263ab224a9b560a0f35b871",
+      "base": "17f3fb43bc9da00e1ea7bd134348c59b19182848",
+      "theirs": "3ccbc03ef1f5160b24414d070221c99cc6dbfaa6",
+      "resolved": "5a9bf854c420edcc69ca77f1a96465f6e81fc591"
+    },
+    {
+      "path": "docs/internals/05_remote.md",
+      "ours": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "base": "ca4c344e45112a5556f319b86cc3df7b87df2ccc",
+      "theirs": "0a22dff7466527e75223038300585a5a962e7546",
+      "resolved": "0a22dff7466527e75223038300585a5a962e7546"
+    }
+  ]
+}
