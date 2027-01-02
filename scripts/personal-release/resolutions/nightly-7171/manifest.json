@@ -1,0 +1,22 @@
+{
+  "description": "nightly 7171 (v0.1.19-nightly.20270102.7171): the stack (on 7157) merged with the tag conflicts in two files. ThreadHandoff.ts: upstream moved the \"not answering\" wording into a shared constant (an import), next to the import the fork's own-machine auto-move needs (Config); both kept, and the fork's trusted-machine logic is untouched. agentContextBudget.json: the measured tool-list size with upstream's smaller list plus the fork's tools.",
+  "fork_main": "f3c41fb5ccf9bb2115b3e224497a04cedea96b4b",
+  "upstream_target": "4b9174cb5add2854acd315a84799a54c1c206486",
+  "merge_base": "03895970524b70e5c4ebb07dbcf57450e59ead74",
+  "conflicts": [
+    {
+      "path": "apps/server/src/peer/handoff/ThreadHandoff.ts",
+      "ours": "b99bf1d9f2dab0dbd398474e224937b23e9be774",
+      "base": "51ee7ec8ee6c9bd8bcbe7ed29f426d14940d409b",
+      "theirs": "cf1c1ab7826830d5589e1c4168775e38b62700d9",
+      "resolved": "f218ffb65108ca94ac1635ed4f7c8262c02f0ee3"
+    },
+    {
+      "path": "apps/server/src/provider/agentContextBudget.json",
+      "ours": "e7db43273c0911b3dc16c787d1b913393419f499",
+      "base": "99f07ff903934ce3ebb02d6d7f391ed0697dad6c",
+      "theirs": "bfbfa72c32cd7d1d8d1324b1ef7e71958c598fe7",
+      "resolved": "34eb5d1bd9092f801fc4274428d46bdbe7b3bbcd"
+    }
+  ]
+}
